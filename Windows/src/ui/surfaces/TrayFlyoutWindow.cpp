@@ -16,7 +16,6 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QShowEvent>
-#include <QSvgWidget>
 #include <QVBoxLayout>
 
 namespace fluxcopy::ui {
@@ -61,8 +60,10 @@ TrayFlyoutWindow::TrayFlyoutWindow(app::FluxCopyApp* app, QWidget* parent)
         "border-radius: 8px;"));
     auto* logoLay = new QHBoxLayout(logoBox);
     logoLay->setContentsMargins(4, 4, 4, 4);
-    auto* svgLogo = new QSvgWidget(QStringLiteral(":/icons/fluxcopy_mark.svg"), logoBox);
+    auto* svgLogo = new QLabel(logoBox);
     svgLogo->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+    svgLogo->setAlignment(Qt::AlignCenter);
+    svgLogo->setPixmap(SvgIcons::renderResource(QStringLiteral(":/icons/fluxcopy_mark.svg"), 20));
     logoLay->addWidget(svgLogo);
 
     auto* titleCol = new QVBoxLayout();

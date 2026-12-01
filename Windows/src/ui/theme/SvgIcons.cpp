@@ -132,4 +132,13 @@ QIcon SvgIcons::icon(const QString& name, const QColor& strokeColor, int sizePx)
     return QIcon(pixmap(name, strokeColor, sizePx));
 }
 
+QPixmap SvgIcons::renderResource(const QString& resourcePath, int sizePx) {
+    QSvgRenderer renderer(resourcePath);
+    QPixmap pm(sizePx, sizePx);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    renderer.render(&p);
+    return pm;
+}
+
 } // namespace fluxcopy::ui

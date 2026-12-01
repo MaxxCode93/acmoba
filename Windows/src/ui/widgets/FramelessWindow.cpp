@@ -9,7 +9,6 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
-#include <QSvgWidget>
 #include <QVBoxLayout>
 
 namespace fluxcopy::ui {
@@ -47,8 +46,10 @@ FramelessWindow::FramelessWindow(ThemeManager* theme, bool showMinMax, QWidget* 
         "border-radius: 7px;"));
     auto* logoLay = new QHBoxLayout(logoFrame);
     logoLay->setContentsMargins(3, 3, 3, 3);
-    auto* svgLogo = new QSvgWidget(QStringLiteral(":/icons/fluxcopy_mark.svg"), logoFrame);
+    auto* svgLogo = new QLabel(logoFrame);
     svgLogo->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+    svgLogo->setAlignment(Qt::AlignCenter);
+    svgLogo->setPixmap(SvgIcons::renderResource(QStringLiteral(":/icons/fluxcopy_mark.svg"), 16));
     logoLay->addWidget(svgLogo);
 
     titleLabel_ = new QLabel(QStringLiteral("<b>FluxCopy</b>"), titleBar_);

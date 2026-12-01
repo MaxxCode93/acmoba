@@ -15,7 +15,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QSvgWidget>
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -73,8 +72,10 @@ CompactTransferWindow::CompactTransferWindow(
         "border: 1px solid rgba(0, 229, 255, 95); border-radius: 8px;"));
     auto* lLay = new QHBoxLayout(logoBox);
     lLay->setContentsMargins(4, 4, 4, 4);
-    auto* svg = new QSvgWidget(QStringLiteral(":/icons/fluxcopy_mark.svg"), logoBox);
+    auto* svg = new QLabel(logoBox);
     svg->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+    svg->setAlignment(Qt::AlignCenter);
+    svg->setPixmap(SvgIcons::renderResource(QStringLiteral(":/icons/fluxcopy_mark.svg"), 18));
     lLay->addWidget(svg);
 
     auto* tCol = new QVBoxLayout();
