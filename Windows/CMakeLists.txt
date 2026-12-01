@@ -152,7 +152,3 @@ elseif(MINGW)
     target_compile_options(FluxCopy PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
     target_link_options(FluxCopy PRIVATE -static-libgcc -static-libstdc++)
 endif()
-
-if(COMMAND qt_finalize_executable)
-    qt_finalize_executable(FluxCopy)
-endif()
