@@ -1,0 +1,3 @@
+-keepattributes SourceFile,LineNumberTable
+-keep class cu.maxwell.fluxcopy.protocol.** { *; }
+-keep class cu.maxwell.fluxcopy.crypto.** { *; }

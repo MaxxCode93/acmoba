@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="46"
+                android:gradientRadius="72"
+                android:startColor="#13233E"
+                android:centerColor="#0B1324"
+                android:endColor="#050811" />
+        </aapt:attr>
+    </path>
+
+    <!-- Trazo geométrico de velocidad sutil en el fondo -->
+    <path
+        android:fillColor="#0D00E5FF"
+        android:pathData="M0,74 L108,24 L108,36 L0,86 Z" />
+    <path
+        android:fillColor="#0864FFDA"
+        android:pathData="M0,90 L108,42 L108,50 L0,98 Z" />
+</vector>

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Sombra suave para profundidad -->
+    <path
+        android:fillColor="#44000000"
+        android:pathData="M31,32 L68,32 L82,40 L66,46 L39,46 L37,51 L60,51 L73,59 L58,65 L35,65 L34,80 L24,80 Z" />
+
+    <!-- Pilar principal inclinado + Flujo superior (forma la "F" de FluxCopy) -->
+    <path android:pathData="M29,30 L68,30 L82,38 L66,44 L38,44 L34,78 L24,78 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="24"
+                android:startY="30"
+                android:endX="82"
+                android:endY="78"
+                android:startColor="#00F5B8"
+                android:centerColor="#00E5FF"
+                android:endColor="#0EA5E9" />
+        </aapt:attr>
+    </path>
+
+    <!-- Segundo carril paralelo (copia multi-hilo simultánea) -->
+    <path android:pathData="M39,49 L60,49 L73,57 L58,63 L37,63 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="37"
+                android:startY="49"
+                android:endX="73"
+                android:endY="63"
+                android:startColor="#38BDF8"
+                android:endColor="#00E5FF" />
+        </aapt:attr>
+    </path>
+
+    <!-- Pulso de ráfaga inferior -->
+    <path
+        android:fillColor="#64FFDA"
+        android:pathData="M42,69 L56,69 L63,73.5 L55,78 L41,78 Z" />
+</vector>

@@ -1,1 +1,39 @@
-# acmoba
+# FluxCopy (`cu.maxwell.fluxcopy`)
+
+Motor de transferencia ultrarrápido Móvil ↔ PC diseñado desde cero para reemplazar MTP/WPD con **copias paralelas reales**, streaming binario sin overhead (`FLX1`) y verificación de integridad **xxHash64 al vuelo**.
+
+## Estructura del repositorio
+
+- `Android/` — Aplicación Android **FluxCopy** (`cu.maxwell.fluxcopy`) en **Kotlin + Jetpack Compose + NIO `FileChannel` + `DirectByteBuffer`**.
+- `protocol/PROTOCOL.md` — Especificación binaria byte-a-byte del protocolo `FLX1`.
+- `tools/fluxcopy_client.py` — Cliente CLI en Python 3 (sin dependencias externas) para probar y automatizar el protocolo `FLX1` con múltiples hilos paralelos desde Windows/Linux/macOS.
+
+## Capacidades clave implementadas en FluxCopy
+
+- **Protocolo binario propio `FLX1` sobre TCP:** soporta 1 sesión de control + $N$ conexiones `DATA_WORKER` paralelas simultáneas (tanto por **cable USB via `adb forward`** como por **USB Tethering** o **Wi-Fi 5/6**).
+- **Acceso directo al almacenamiento (`MANAGE_EXTERNAL_STORAGE`):** opera con `RandomAccessFile` / `FileChannel` y `ByteBuffer.allocateDirect` (512 KB – 4 MB), evitando el cuello de botella de SAF/MediaStore.
+- **xxHash64 puro en streaming al vuelo:** valida la integridad de cada byte transferido sin hacer una segunda lectura de disco.
+- **Modo ráfaga (`PULL_BATCH` / `PUSH_BATCH`):** transfiere miles de archivos pequeños en un único stream continuo sin latencia por archivo.
+- **Índice instantáneo (`SCAN_TREE`) y hash parcial (`PARTIAL_HASH`):** indexa miles de archivos en milisegundos en el teléfono y calcula hash rápido `[64 KB iniciales + 64 KB finales + tamaño]`.
+- **Resiliencia:** reanudación exacta por byte (`offset/length`), escritura segura en `.fluxcopy.part` con renombrado atómico, pre-asignación de espacio (`setLength`), preservación real de `mtime`, `WakeLock` + `WifiLock` en `ForegroundService` (`dataSync`), y descubrimiento automático mDNS (`_fluxcopy._tcp.`).
+- **Benchmark UFS/eMMC integrado:** mide la velocidad real de lectura, escritura y xxHash64 del dispositivo.
+
+## Cómo compilar la App Android
+
+1. Abre la carpeta `Android/` en **Android Studio** (Ladybug / Koala o superior) con JDK 17.
+2. Android Studio sincronizará Gradle (`8.7`) y podrás compilar o instalar directamente en tu teléfono (`Run` o `Build APK`).
+   *(Si prefieres consola y tienes Gradle instalado: `cd Android && gradle wrapper && ./gradlew assembleDebug`.)*
+3. Al abrir **FluxCopy** en el teléfono, concede el permiso **"Acceso a todos los archivos"** y presiona **Iniciar FluxCopy**.
+
+## Prueba rápida desde Windows por cable USB (sin límite de 1 copia)
+
+1. Conecta el celular con **Depuración USB** activada y ejecuta en Windows:
+   ```powershell
+   adb forward tcp:9876 tcp:9876
+   ```
+2. Prueba listar raíces, escanear o copiar una carpeta completa en **4 hilos paralelos**:
+   ```powershell
+   python tools/fluxcopy_client.py --host 127.0.0.1 roots
+   python tools/fluxcopy_client.py --host 127.0.0.1 scan /storage/emulated/0/DCIM
+   python tools/fluxcopy_client.py --host 127.0.0.1 pull-dir /storage/emulated/0/DCIM/Camera ./BackupCamera --workers 4
+   ```
