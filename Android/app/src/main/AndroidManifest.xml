@@ -53,8 +53,13 @@
         <service
             android:name=".service.FluxCopyTransferService"
             android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:exported="true"
+            android:foregroundServiceType="dataSync"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="cu.maxwell.fluxcopy.action.REMOTE_START" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

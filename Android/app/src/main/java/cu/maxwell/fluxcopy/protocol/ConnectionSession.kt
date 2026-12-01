@@ -29,7 +29,8 @@ class ConnectionSession(
     private val settingsProvider: () -> EngineSettings,
     private val storageInspector: StorageInspector,
     private val fileEngine: FastFileEngine,
-    private val telemetry: TelemetryTracker
+    private val telemetry: TelemetryTracker,
+    private val onRemoteShutdownRequest: (force: Boolean) -> Pair<Boolean, Int> = { false to 0 }
 ) {
     private val io = BinaryChannelIO(channel)
     private val remoteAddr: String =
@@ -138,6 +139,8 @@ class ConnectionSession(
                 FluxCopyProtocol.Opcodes.CLIPBOARD_SET -> handleClipboardSet(header, reader)
                 FluxCopyProtocol.Opcodes.DEVICE_METRICS -> handleDeviceMetrics(header)
                 FluxCopyProtocol.Opcodes.MEDIA_SCAN -> handleMediaScan(header, reader)
+                FluxCopyProtocol.Opcodes.ENGINE_SHUTDOWN -> handleEngineShutdown(header)
+                FluxCopyProtocol.Opcodes.ENGINE_STATUS -> handleEngineStatus(header)
                 else -> {
                     io.writeSingleByteStatusFrame(
                         FluxCopyProtocol.Opcodes.responseFor(header.opcode),
@@ -629,6 +632,28 @@ class ConnectionSession(
             header.requestId,
             FluxCopyProtocol.Status.OK
         )
+    }
+
+    private fun handleEngineShutdown(header: FluxCopyProtocol.FrameHeader) {
+        val force = (header.flags and 0x01) != 0
+        val (willShutdown, originCode) = onRemoteShutdownRequest(force)
+        val payload = BinaryWriter(3)
+            .writeU8(FluxCopyProtocol.Status.OK)
+            .writeU8(if (willShutdown) 1 else 0)
+            .writeU8(originCode)
+            .toByteArray()
+        io.writeFrame(FluxCopyProtocol.Opcodes.responseFor(header.opcode), 0, header.requestId, payload)
+    }
+
+    private fun handleEngineStatus(header: FluxCopyProtocol.FrameHeader) {
+        val tel = telemetry.state.value
+        val payload = BinaryWriter(6)
+            .writeU8(FluxCopyProtocol.Status.OK)
+            .writeU8(tel.launchOrigin.code)
+            .writeU16(tel.port)
+            .writeU16(tel.activeWorkers.size)
+            .toByteArray()
+        io.writeFrame(FluxCopyProtocol.Opcodes.responseFor(header.opcode), 0, header.requestId, payload)
     }
 
     private fun isLoopbackAddress(): Boolean {

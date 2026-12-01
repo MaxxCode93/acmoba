@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/icons">
+    <file alias="fluxcopy_app.svg">icons/fluxcopy_app.svg</file>
+    <file alias="fluxcopy_mark.svg">icons/fluxcopy_mark.svg</file>
+  </qresource>
+</RCC>

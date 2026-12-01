@@ -1,0 +1,315 @@
+#include "core/device/DeviceManager.h"
+
+#include "app/AppConfig.h"
+#include "core/protocol/Flx1Client.h"
+
+#include <QHostInfo>
+#include <QThread>
+
+namespace fluxcopy::device {
+
+DeviceManager::DeviceManager(app::AppConfig* config, QObject* parent)
+    : QObject(parent), config_(config), adb_(this), mdns_(this) {
+    connect(&adb_, &AdbBridge::devicesUpdated, this, &DeviceManager::onAdbUpdated);
+    connect(&mdns_, &MdnsDiscovery::servicesUpdated, this, &DeviceManager::onMdnsUpdated);
+    connect(&pollTimer_, &QTimer::timeout, this, &DeviceManager::pollTelemetry);
+}
+
+DeviceManager::~DeviceManager() {
+    stop();
+}
+
+void DeviceManager::start() {
+    adb_.setAdbExecutable(config_->adbExecutablePath());
+    adb_.startTracking();
+    if (config_->enableMdns()) {
+        mdns_.start();
+    }
+    refreshNow();
+    pollTimer_.start(5000);
+}
+
+void DeviceManager::stop() {
+    pollTimer_.stop();
+    adb_.stopTracking();
+    mdns_.stop();
+}
+
+void DeviceManager::refreshNow() {
+    adb_.setAdbExecutable(config_->adbExecutablePath());
+    latestAdb_ = adb_.listDevicesOnce();
+    if (config_->enableMdns()) {
+        mdns_.sendQuery();
+        latestMdns_ = mdns_.currentServices();
+    } else {
+        latestMdns_.clear();
+    }
+    rebuildDeviceList();
+}
+
+void DeviceManager::onAdbUpdated(std::vector<AdbDeviceRecord> records) {
+    latestAdb_ = std::move(records);
+    rebuildDeviceList();
+}
+
+void DeviceManager::onMdnsUpdated(std::vector<MdnsServiceEntry> entries) {
+    latestMdns_ = std::move(entries);
+    rebuildDeviceList();
+}
+
+uint16_t DeviceManager::allocateLocalPortForSerial(const QString& serial) {
+    if (serialToLocalPort_.contains(serial)) {
+        return serialToLocalPort_.value(serial);
+    }
+    uint16_t candidate = config_->defaultPort();
+    while (serialToLocalPort_.values().contains(candidate)) {
+        ++candidate;
+    }
+    serialToLocalPort_.insert(serial, candidate);
+    return candidate;
+}
+
+bool DeviceManager::probeFlx1Endpoint(DeviceEndpoint& ep) {
+    protocol::Flx1Client client;
+    const QString pin = !ep.savedPin.isEmpty() ? ep.savedPin : config_->rememberedPin(ep.id);
+    if (!client.connectAndHandshake(ep.host, ep.port, protocol::Role::Control,
+                                    QHostInfo::localHostName(), pin, 1200)) {
+        ep.engineOnline = false;
+        return false;
+    }
+    ep.engineOnline = true;
+    if (!client.welcome().deviceName.empty()) {
+        ep.displayName = QString::fromStdString(client.welcome().deviceName);
+    }
+    ep.totalStorageBytes = client.welcome().totalStorageBytes;
+    ep.freeStorageBytes = client.welcome().freeStorageBytes;
+
+    const auto metrics = client.deviceMetrics();
+    if (metrics.ok) {
+        ep.batteryPercent = metrics.batteryPercent;
+        ep.batteryTempC = metrics.batteryTempC;
+        ep.freeStorageBytes = metrics.freeStorageBytes;
+    }
+
+    const auto st = client.engineStatus();
+    if (st.ok) {
+        if (st.launchOrigin == protocol::LaunchOrigin::PcAuto) {
+            ep.startedByPc = true;
+            ep.lifecycle = LifecycleState::AutoLaunchedByPc;
+        } else if (st.launchOrigin == protocol::LaunchOrigin::Manual) {
+            ep.startedByPc = false;
+            ep.lifecycle = LifecycleState::StartedManually;
+        }
+    } else if (pcLaunchedById_.value(ep.id, false)) {
+        ep.startedByPc = true;
+        ep.lifecycle = LifecycleState::AutoLaunchedByPc;
+    } else {
+        ep.lifecycle = LifecycleState::StartedManually;
+    }
+    return true;
+}
+
+void DeviceManager::rebuildDeviceList() {
+    QMap<QString, DeviceEndpoint> nextMap;
+    const uint16_t basePort = config_->defaultPort();
+
+    for (const auto& rec : latestAdb_) {
+        const QString id = QStringLiteral("adb:%1").arg(rec.serial);
+        DeviceEndpoint ep = devicesById_.value(id);
+        ep.id = id;
+        ep.adbSerial = rec.serial;
+        ep.modelCode = rec.model;
+        if (ep.displayName.isEmpty()) ep.displayName = rec.model;
+        ep.linkType = LinkType::UsbAdb;
+        ep.host = QStringLiteral("127.0.0.1");
+        ep.adbAuthorized = (rec.state == QStringLiteral("device"));
+        ep.savedPin = config_->rememberedPin(id);
+
+        if (ep.adbAuthorized) {
+            const bool installed = packageCacheBySerial_.contains(rec.serial)
+                ? packageCacheBySerial_.value(rec.serial)
+                : adb_.isPackageInstalled(rec.serial);
+            packageCacheBySerial_.insert(rec.serial, installed);
+            ep.appInstalled = installed;
+            ep.hasFluxCopyApp = installed;
+
+            if (installed) {
+                const uint16_t localPort = allocateLocalPortForSerial(rec.serial);
+                const uint16_t remotePort = adb_.detectListeningFluxPort(rec.serial, basePort);
+                ep.port = localPort;
+                ep.remotePort = remotePort;
+                adb_.setupTcpForward(rec.serial, localPort, remotePort);
+                probeFlx1Endpoint(ep);
+                if (!ep.engineOnline) {
+                    ep.lifecycle = LifecycleState::NotRunning;
+                }
+            }
+        } else {
+            ep.appInstalled = false;
+            ep.hasFluxCopyApp = false;
+        }
+
+        nextMap.insert(id, ep);
+    }
+
+    for (const auto& svc : latestMdns_) {
+        const QString id = QStringLiteral("wifi:%1").arg(svc.ipAddress);
+        DeviceEndpoint ep = devicesById_.value(id);
+        ep.id = id;
+        ep.displayName = ep.displayName.isEmpty() ? svc.instanceName : ep.displayName;
+        ep.linkType = LinkType::WifiMdns;
+        ep.host = svc.ipAddress;
+        ep.port = svc.port;
+        ep.remotePort = svc.port;
+        ep.appInstalled = true;
+        ep.hasFluxCopyApp = true;
+        ep.adbAuthorized = true;
+        ep.savedPin = config_->rememberedPin(id);
+        probeFlx1Endpoint(ep);
+        nextMap.insert(id, ep);
+    }
+
+    if (!manualHost_.isEmpty()) {
+        const QString id = QStringLiteral("manual:%1:%2").arg(manualHost_).arg(manualPort_);
+        DeviceEndpoint ep;
+        ep.id = id;
+        ep.displayName = manualHost_;
+        ep.linkType = LinkType::WifiMdns;
+        ep.host = manualHost_;
+        ep.port = manualPort_;
+        ep.remotePort = manualPort_;
+        ep.savedPin = manualPin_;
+        if (probeFlx1Endpoint(ep)) {
+            nextMap.insert(id, ep);
+        }
+    }
+
+    devicesById_ = std::move(nextMap);
+    emit devicesChanged(devices());
+}
+
+void DeviceManager::pollTelemetry() {
+    bool anyUpdated = false;
+    for (auto& ep : devicesById_) {
+        if (ep.linkType == LinkType::UsbAdb && ep.adbAuthorized && !ep.appInstalled) {
+            const bool installed = adb_.isPackageInstalled(ep.adbSerial);
+            if (installed) {
+                packageCacheBySerial_.insert(ep.adbSerial, true);
+                ep.appInstalled = true;
+                ep.hasFluxCopyApp = true;
+                anyUpdated = true;
+            }
+        }
+        if (ep.hasFluxCopyApp && ep.adbAuthorized) {
+            if (ep.linkType == LinkType::UsbAdb) {
+                ep.remotePort = adb_.detectListeningFluxPort(ep.adbSerial, config_->defaultPort());
+                adb_.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
+            }
+            probeFlx1Endpoint(ep);
+            anyUpdated = true;
+        }
+    }
+    if (anyUpdated) {
+        emit devicesChanged(devices());
+    }
+}
+
+std::vector<DeviceEndpoint> DeviceManager::devices() const {
+    std::vector<DeviceEndpoint> out;
+    out.reserve(static_cast<size_t>(devicesById_.size()));
+    for (const auto& ep : devicesById_) {
+        out.push_back(ep);
+    }
+    return out;
+}
+
+bool DeviceManager::findDevice(const QString& deviceId, DeviceEndpoint& out) const {
+    if (!devicesById_.contains(deviceId)) return false;
+    out = devicesById_.value(deviceId);
+    return true;
+}
+
+bool DeviceManager::ensureEngineReady(const QString& deviceId, bool allowAutoLaunch, QString& outError) {
+    if (!devicesById_.contains(deviceId)) {
+        outError = QStringLiteral("Dispositivo no encontrado");
+        return false;
+    }
+    DeviceEndpoint ep = devicesById_.value(deviceId);
+    if (!ep.hasFluxCopyApp) {
+        outError = QStringLiteral("La app FluxCopy no está instalada en este dispositivo");
+        return false;
+    }
+
+    if (ep.linkType == LinkType::UsbAdb) {
+        ep.remotePort = adb_.detectListeningFluxPort(ep.adbSerial, config_->defaultPort());
+        adb_.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
+    }
+
+    if (probeFlx1Endpoint(ep)) {
+        devicesById_.insert(deviceId, ep);
+        emit devicesChanged(devices());
+        return true;
+    }
+
+    if (!allowAutoLaunch || ep.linkType != LinkType::UsbAdb || !config_->autoLaunchAndroid()) {
+        outError = QStringLiteral("El servidor FLX1 en el teléfono no está activo");
+        return false;
+    }
+
+    if (!adb_.launchRemoteEngine(ep.adbSerial, outError)) {
+        return false;
+    }
+
+    for (int attempt = 0; attempt < 24; ++attempt) {
+        QThread::msleep(200);
+        ep.remotePort = adb_.detectListeningFluxPort(ep.adbSerial, config_->defaultPort());
+        adb_.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
+        if (probeFlx1Endpoint(ep)) {
+            pcLaunchedById_.insert(deviceId, ep.startedByPc);
+            devicesById_.insert(deviceId, ep);
+            emit devicesChanged(devices());
+            return true;
+        }
+    }
+
+    outError = QStringLiteral("Tiempo de espera agotado al iniciar FluxCopy en el teléfono");
+    return false;
+}
+
+void DeviceManager::shutdownIfAutoLaunched(const QString& deviceId) {
+    if (!config_->autoStopAndroid() || !devicesById_.contains(deviceId)) return;
+    DeviceEndpoint ep = devicesById_.value(deviceId);
+    if (!ep.startedByPc && !pcLaunchedById_.value(deviceId, false)) return;
+
+    protocol::Flx1Client client;
+    const QString pin = !ep.savedPin.isEmpty() ? ep.savedPin : config_->rememberedPin(deviceId);
+    if (client.connectAndHandshake(ep.host, ep.port, protocol::Role::Control,
+                                   QHostInfo::localHostName(), pin, 2000)) {
+        const auto res = client.engineShutdown(false);
+        if (res.ok && res.willShutdown) {
+            ep.engineOnline = false;
+            ep.startedByPc = false;
+            ep.lifecycle = LifecycleState::NotRunning;
+            pcLaunchedById_.remove(deviceId);
+            devicesById_.insert(deviceId, ep);
+            emit devicesChanged(devices());
+        }
+    }
+}
+
+void DeviceManager::registerSavedPin(const QString& deviceId, const QString& pin) {
+    config_->setRememberedPin(deviceId, pin);
+    if (devicesById_.contains(deviceId)) {
+        devicesById_[deviceId].savedPin = pin;
+        emit devicesChanged(devices());
+    }
+}
+
+void DeviceManager::setManualEndpoint(const QString& host, uint16_t port, const QString& pin) {
+    manualHost_ = host.trimmed();
+    manualPort_ = port;
+    manualPin_ = pin;
+    rebuildDeviceList();
+}
+
+} // namespace fluxcopy::device

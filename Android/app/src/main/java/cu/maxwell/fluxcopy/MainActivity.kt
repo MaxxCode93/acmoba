@@ -44,6 +44,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import cu.maxwell.fluxcopy.service.FluxCopyTransferService
 import cu.maxwell.fluxcopy.ui.FluxCopyViewModel
 import cu.maxwell.fluxcopy.ui.screens.DashboardScreen
 import cu.maxwell.fluxcopy.ui.screens.MonitorScreen
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestStartupPermissionsIfNeeded()
+        handleRemoteLaunchIntent(intent)
 
         setContent {
             FluxCopyTheme {
@@ -77,9 +79,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleRemoteLaunchIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshSystemStatus()
+    }
+
+    private fun handleRemoteLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_REMOTE_START, false) == true) {
+            FluxCopyTransferService.startRemote(this)
+            moveTaskToBack(true)
+        }
+    }
+
+    companion object {
+        const val EXTRA_REMOTE_START = "cu.maxwell.fluxcopy.EXTRA_REMOTE_START"
     }
 
     private fun requestStartupPermissionsIfNeeded() {

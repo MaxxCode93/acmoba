@@ -55,9 +55,16 @@ data class NetworkEndpointInfo(
     val isLoopbackAdb: Boolean = false
 )
 
+enum class EngineLaunchOrigin(val code: Int) {
+    NONE(0),
+    MANUAL(1),
+    PC_AUTO(2)
+}
+
 data class ServerTelemetryState(
     val isRunning: Boolean = false,
     val isStarting: Boolean = false,
+    val launchOrigin: EngineLaunchOrigin = EngineLaunchOrigin.NONE,
     val port: Int = 39876,
     val activeConnections: Int = 0,
     val activeWorkers: List<ActiveWorkerStream> = emptyList(),

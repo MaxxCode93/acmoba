@@ -5,6 +5,7 @@ Motor de transferencia ultrarrápido Móvil ↔ PC diseñado desde cero para ree
 ## Estructura del repositorio
 
 - `Android/` — Aplicación Android **FluxCopy** (`cu.maxwell.fluxcopy`) en **Kotlin + Jetpack Compose + NIO `FileChannel` + `DirectByteBuffer`**.
+- `Windows/` — Aplicación de escritorio Windows **FluxCopy** en **C++20 + Qt 6** (CMake, compilación estática single-`.exe`, MSVC/MinGW, 5 superficies, temas Sistema/Claro/Oscuro).
 - `protocol/PROTOCOL.md` — Especificación binaria byte-a-byte del protocolo `FLX1`.
 - `tools/fluxcopy_client.py` — Cliente CLI en Python 3 (sin dependencias externas) para probar y automatizar el protocolo `FLX1` con múltiples hilos paralelos desde Windows/Linux/macOS.
 
@@ -23,7 +24,23 @@ Motor de transferencia ultrarrápido Móvil ↔ PC diseñado desde cero para ree
 1. Abre la carpeta `Android/` en **Android Studio** con JDK 17 (usa **Gradle 9.8.0**, **AGP 9.4.1**, **Kotlin 2.4.20** y **SDK 37** configurados en `Android/gradle/libs.versions.toml`).
 2. Android Studio usará tu caché local de Gradle para sincronizar y podrás compilar o instalar directamente en tu teléfono (`Run` o `Build APK`).
    *(Si prefieres consola y tienes Gradle instalado: `cd Android && gradle wrapper && ./gradlew assembleDebug --offline`.)*
-3. Al abrir **FluxCopy** en el teléfono, concede el permiso **"Acceso a todos los archivos"** y presiona **Iniciar FluxCopy**.
+3. Al abrir **FluxCopy** en el teléfono, concede el permiso **"Acceso a todos los archivos"** y presiona **Iniciar FluxCopy** (o deja que Windows la inicie automáticamente por ADB).
+
+## Cómo compilar la App Windows (Qt 6 Estático + C++20)
+
+### Con MSVC (Developer PowerShell for VS)
+```powershell
+cmake -S Windows -B Windows/build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="C:\Qt\6.x-static-msvc"
+cmake --build Windows/build --config Release
+```
+
+### Con MinGW (opcional)
+```powershell
+cmake -S Windows -B Windows/build-mingw -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="C:\Qt\6.x-static-mingw" -DFLUXCOPY_STATIC_MSVC_RUNTIME=OFF
+cmake --build Windows/build-mingw -j
+```
+
+*(Opcional) Para generar el ejecutable con tests unitarios C++20 del core (`XxHash64`, `FLX1`, `AdaptiveScheduler`): añade `-DFLUXCOPY_BUILD_TESTS=ON`.*
 
 ## Prueba rápida desde Windows por cable USB (sin límite de 1 copia)
 

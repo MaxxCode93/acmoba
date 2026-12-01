@@ -25,10 +25,11 @@ object FluxCopyProtocol {
         const val FILE_MGMT: Int = 0x0020
         const val CLIPBOARD: Int = 0x0040
         const val PREALLOCATE: Int = 0x0080
+        const val PC_LIFECYCLE: Int = 0x0100
 
         const val ALL_SERVER_CAPS: Int =
             XXHASH64 or PARTIAL_HASH or RANGE_RESUME or BATCH_STREAM or
-                MTIME_PRESERVE or FILE_MGMT or CLIPBOARD or PREALLOCATE
+                MTIME_PRESERVE or FILE_MGMT or CLIPBOARD or PREALLOCATE or PC_LIFECYCLE
     }
 
     object Opcodes {
@@ -51,6 +52,8 @@ object FluxCopyProtocol {
         const val CLIPBOARD_SET: Int = 0x21
         const val DEVICE_METRICS: Int = 0x22
         const val MEDIA_SCAN: Int = 0x23
+        const val ENGINE_SHUTDOWN: Int = 0x24
+        const val ENGINE_STATUS: Int = 0x25
 
         fun responseFor(opcode: Int): Int = opcode or 0x80
     }

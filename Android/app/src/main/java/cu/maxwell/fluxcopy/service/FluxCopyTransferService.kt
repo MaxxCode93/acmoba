@@ -17,6 +17,7 @@ import androidx.core.app.ServiceCompat
 import cu.maxwell.fluxcopy.FluxCopyApplication
 import cu.maxwell.fluxcopy.MainActivity
 import cu.maxwell.fluxcopy.R
+import cu.maxwell.fluxcopy.model.EngineLaunchOrigin
 import cu.maxwell.fluxcopy.model.EngineLogLevel
 import cu.maxwell.fluxcopy.model.ServerTelemetryState
 import cu.maxwell.fluxcopy.network.FluxCopyTcpServer
@@ -26,9 +27,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.UUID
 
 class FluxCopyTransferService : Service() {
 
@@ -47,25 +50,36 @@ class FluxCopyTransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        val hasInternalToken = intent?.getStringExtra(EXTRA_INTERNAL_TOKEN) == PROCESS_TOKEN
+        when (action) {
             ACTION_STOP -> {
-                stopEngine()
-                stopSelf()
+                if (hasInternalToken) {
+                    stopEngine()
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_REFRESH_ENDPOINTS -> {
-                val app = application as FluxCopyApplication
-                app.telemetryTracker.updateEndpoints(NsdAnnouncer.discoverEndpoints())
+                if (hasInternalToken) {
+                    val app = application as FluxCopyApplication
+                    app.telemetryTracker.updateEndpoints(NsdAnnouncer.discoverEndpoints())
+                }
                 return START_NOT_STICKY
             }
-            else -> {
-                startEngine()
+            ACTION_REMOTE_START -> {
+                startEngine(EngineLaunchOrigin.PC_AUTO)
                 return START_NOT_STICKY
             }
+            ACTION_START, null -> {
+                startEngine(EngineLaunchOrigin.MANUAL)
+                return START_NOT_STICKY
+            }
+            else -> return START_NOT_STICKY
         }
     }
 
-    private fun startEngine() {
+    private fun startEngine(requestedOrigin: EngineLaunchOrigin) {
         val app = application as FluxCopyApplication
         val settings = app.settingsRepository.settings.value
 
@@ -83,8 +97,13 @@ class FluxCopyTransferService : Service() {
 
         val existing = tcpServer
         if (existing != null && existing.isActiveOrStarting) {
+            if (requestedOrigin == EngineLaunchOrigin.MANUAL) {
+                app.telemetryTracker.setLaunchOrigin(EngineLaunchOrigin.MANUAL)
+            }
             return
         }
+
+        app.telemetryTracker.setLaunchOrigin(requestedOrigin)
 
         if (settings.keepWakeLockWhileRunning) {
             acquireLocks()
@@ -94,7 +113,8 @@ class FluxCopyTransferService : Service() {
             context = this,
             settingsProvider = { app.settingsRepository.settings.value },
             storageInspector = app.storageInspector,
-            telemetry = app.telemetryTracker
+            telemetry = app.telemetryTracker,
+            onRemoteShutdownRequest = { force -> handleRemoteShutdownRequest(force) }
         )
         tcpServer = server
 
@@ -117,6 +137,21 @@ class FluxCopyTransferService : Service() {
                 }
             }
         )
+    }
+
+    private fun handleRemoteShutdownRequest(force: Boolean): Pair<Boolean, Int> {
+        val app = application as FluxCopyApplication
+        val state = app.telemetryTracker.state.value
+        val origin = state.launchOrigin
+        val canStop = force || (origin == EngineLaunchOrigin.PC_AUTO && state.activeWorkers.isEmpty())
+        if (canStop) {
+            serviceScope.launch {
+                delay(150L)
+                stopEngine()
+                stopSelf()
+            }
+        }
+        return canStop to origin.code
     }
 
     private fun observeTelemetryForNotification(app: FluxCopyApplication) {
@@ -228,6 +263,7 @@ class FluxCopyTransferService : Service() {
 
         val stopIntent = Intent(this, FluxCopyTransferService::class.java).apply {
             action = ACTION_STOP
+            putExtra(EXTRA_INTERNAL_TOKEN, PROCESS_TOKEN)
         }
         val stopPending = PendingIntent.getService(
             this,
@@ -236,8 +272,9 @@ class FluxCopyTransferService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val originTag = if (state.launchOrigin == EngineLaunchOrigin.PC_AUTO) " (PC)" else ""
         val title = when {
-            state.isRunning -> "FluxCopy FLX1 activo · Puerto $port"
+            state.isRunning -> "FluxCopy FLX1 activo · Puerto $port$originTag"
             state.isStarting -> "Iniciando FluxCopy..."
             else -> "FluxCopy"
         }
@@ -275,13 +312,29 @@ class FluxCopyTransferService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 9876
+        private const val EXTRA_INTERNAL_TOKEN = "internal_token"
+        private val PROCESS_TOKEN: String = UUID.randomUUID().toString()
+
         const val ACTION_START = "cu.maxwell.fluxcopy.action.START"
+        const val ACTION_REMOTE_START = "cu.maxwell.fluxcopy.action.REMOTE_START"
         const val ACTION_STOP = "cu.maxwell.fluxcopy.action.STOP"
         const val ACTION_REFRESH_ENDPOINTS = "cu.maxwell.fluxcopy.action.REFRESH_ENDPOINTS"
 
         fun start(context: Context) {
             val intent = Intent(context, FluxCopyTransferService::class.java).apply {
                 action = ACTION_START
+                putExtra(EXTRA_INTERNAL_TOKEN, PROCESS_TOKEN)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun startRemote(context: Context) {
+            val intent = Intent(context, FluxCopyTransferService::class.java).apply {
+                action = ACTION_REMOTE_START
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -293,6 +346,7 @@ class FluxCopyTransferService : Service() {
         fun stop(context: Context) {
             val intent = Intent(context, FluxCopyTransferService::class.java).apply {
                 action = ACTION_STOP
+                putExtra(EXTRA_INTERNAL_TOKEN, PROCESS_TOKEN)
             }
             context.startService(intent)
         }
@@ -300,6 +354,7 @@ class FluxCopyTransferService : Service() {
         fun refreshEndpoints(context: Context) {
             val intent = Intent(context, FluxCopyTransferService::class.java).apply {
                 action = ACTION_REFRESH_ENDPOINTS
+                putExtra(EXTRA_INTERNAL_TOKEN, PROCESS_TOKEN)
             }
             context.startService(intent)
         }

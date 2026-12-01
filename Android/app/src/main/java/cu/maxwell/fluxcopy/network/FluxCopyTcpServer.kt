@@ -25,7 +25,8 @@ class FluxCopyTcpServer(
     private val context: Context,
     private val settingsProvider: () -> EngineSettings,
     private val storageInspector: StorageInspector,
-    private val telemetry: TelemetryTracker
+    private val telemetry: TelemetryTracker,
+    private val onRemoteShutdownRequest: (force: Boolean) -> Pair<Boolean, Int> = { false to 0 }
 ) {
     private val fileEngine = FastFileEngine(storageInspector)
     private val workerSeq = AtomicInteger(0)
@@ -87,7 +88,8 @@ class FluxCopyTcpServer(
                             settingsProvider = settingsProvider,
                             storageInspector = storageInspector,
                             fileEngine = fileEngine,
-                            telemetry = telemetry
+                            telemetry = telemetry,
+                            onRemoteShutdownRequest = onRemoteShutdownRequest
                         ).run()
                     }
                 }

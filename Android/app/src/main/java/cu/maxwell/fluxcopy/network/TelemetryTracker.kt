@@ -1,6 +1,7 @@
 package cu.maxwell.fluxcopy.network
 
 import cu.maxwell.fluxcopy.model.ActiveWorkerStream
+import cu.maxwell.fluxcopy.model.EngineLaunchOrigin
 import cu.maxwell.fluxcopy.model.EngineLogEntry
 import cu.maxwell.fluxcopy.model.EngineLogLevel
 import cu.maxwell.fluxcopy.model.NetworkEndpointInfo
@@ -96,6 +97,7 @@ class TelemetryTracker {
             it.copy(
                 isRunning = false,
                 isStarting = false,
+                launchOrigin = EngineLaunchOrigin.NONE,
                 activeConnections = 0,
                 activeWorkers = emptyList(),
                 currentTxBytesPerSec = 0L,
@@ -105,12 +107,23 @@ class TelemetryTracker {
         }
     }
 
+    fun setLaunchOrigin(origin: EngineLaunchOrigin) {
+        _state.update { it.copy(launchOrigin = origin) }
+    }
+
     fun setStarting(starting: Boolean) {
         _state.update { it.copy(isStarting = starting, lastError = null) }
     }
 
     fun setError(message: String) {
-        _state.update { it.copy(isStarting = false, isRunning = false, lastError = message) }
+        _state.update {
+            it.copy(
+                isStarting = false,
+                isRunning = false,
+                launchOrigin = EngineLaunchOrigin.NONE,
+                lastError = message
+            )
+        }
         log(EngineLogLevel.ERROR, message)
     }
 

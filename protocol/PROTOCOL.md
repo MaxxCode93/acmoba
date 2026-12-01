@@ -50,6 +50,7 @@ Al abrir cualquier socket TCP hacia el servidor (puerto por defecto `39876`):
 - `0x0020`: `CAP_FILE_MGMT` (Mkdir, Delete, Rename/Move)
 - `0x0040`: `CAP_CLIPBOARD` (Puente de portapapeles)
 - `0x0080`: `CAP_PREALLOCATE` (Pre-asignación de espacio para evitar fragmentación)
+- `0x0100`: `CAP_PC_LIFECYCLE` (Control de ciclo de vida PC auto-lanzado)
 
 ---
 
@@ -170,6 +171,15 @@ Calcula `xxHash64` sobre `[head 64KB + tail 64KB + size (8B big-endian)]` (si el
 ### `0x23` `MEDIA_SCAN`
 - **Req payload:** `count (uint16)` + `[pathLen (uint16), path (UTF-8)] * count`
 - **Resp payload:** `status (uint8)`
+
+### `0x24` `ENGINE_SHUTDOWN` / `0xA4`
+- **Req flags:** `0x01 = force` (por defecto `0x00` detiene solo si `launchOrigin == PC_AUTO` y no hay workers activos)
+- **Req payload:** vacío (`0` bytes)
+- **Resp payload:** `status (uint8)`, `willShutdown (uint8)`, `launchOrigin (uint8)` (`0 = NONE`, `1 = MANUAL`, `2 = PC_AUTO`)
+
+### `0x25` `ENGINE_STATUS` / `0xA5`
+- **Req payload:** vacío (`0` bytes)
+- **Resp payload:** `status (uint8)`, `launchOrigin (uint8)`, `port (uint16)`, `activeWorkers (uint16)`
 
 ---
 

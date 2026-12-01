@@ -13,6 +13,12 @@ captures/
 __pycache__/
 *.py[cod]
 
+# CMake / Qt / Visual Studio
+**/out/
+CMakeLists.txt.user*
+*.user
+*.exe
+
 # OS
 .DS_Store
 Thumbs.db
