@@ -106,6 +106,9 @@ set(FLUXCOPY_RESOURCES
 )
 if(WIN32)
     list(APPEND FLUXCOPY_RESOURCES resources/fluxcopy.rc)
+    if(MSVC)
+        list(APPEND FLUXCOPY_RESOURCES resources/fluxcopy.manifest)
+    endif()
 endif()
 
 qt_add_executable(FluxCopy
@@ -147,6 +150,7 @@ if(WIN32)
 endif()
 
 if(MSVC)
+    target_compile_definitions(FluxCopy PRIVATE FLUXCOPY_CMAKE_MSVC_MANIFEST)
     target_compile_options(FluxCopy PRIVATE /utf-8 /W4 /EHsc /permissive-)
 elseif(MINGW)
     target_compile_options(FluxCopy PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

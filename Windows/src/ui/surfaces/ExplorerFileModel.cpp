@@ -199,8 +199,14 @@ QString ExplorerFileModel::formatSize(int64_t bytes) {
 ExplorerFilterProxy::ExplorerFilterProxy(QObject* parent) : QSortFilterProxyModel(parent) {}
 
 void ExplorerFilterProxy::setSearchQuery(const QString& query) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    beginFilterChange();
+    query_ = query.trimmed();
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
     query_ = query.trimmed();
     invalidateFilter();
+#endif
 }
 
 bool ExplorerFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const {
