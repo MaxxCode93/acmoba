@@ -2,8 +2,14 @@
 
 #include "core/transfer/TransferModels.h"
 
-#include <QMutex>
 #include <QString>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <future>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace fluxcopy::transfer {
@@ -27,9 +33,21 @@ public:
     void clearHistory();
 
 private:
+    void dbLoop(const QString& dbPath, std::promise<bool>& openPromise);
+    void enqueueTask(std::function<void()> fn);
+
     QString connectionName_;
-    QMutex mutex_;
-    bool opened_{false};
+    std::atomic<bool> opened_{false};
+    std::atomic<bool> stopRequested_{false};
+
+    std::mutex queueMutex_;
+    std::condition_variable queueCv_;
+    std::deque<std::function<void()>> taskQueue_;
+    std::thread dbThread_;
+
+    std::mutex cacheMutex_;
+    std::vector<TransferEntry> historyCache_;
+    std::vector<TransferEntry> failedCache_;
 };
 
 } // namespace fluxcopy::transfer

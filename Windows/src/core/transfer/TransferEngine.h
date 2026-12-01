@@ -60,7 +60,8 @@ private slots:
     void sampleTelemetry();
 
 private:
-    void runDispatcher(std::vector<TransferEntry> batch);
+    void dispatcherLoop();
+    void drainIncomingLocked(std::deque<ScheduledUnit>& pendingUnits);
     void executeUnit(int workerId, const ScheduledUnit& unit, protocol::Flx1Client& client);
     bool executeSinglePull(int workerId, TransferEntry& entry, protocol::Flx1Client& client);
     bool executeSinglePush(int workerId, TransferEntry& entry, protocol::Flx1Client& client);
@@ -84,9 +85,13 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> cancelled_{false};
+    std::atomic<bool> shuttingDown_{false};
     std::condition_variable pauseCv_;
     std::mutex pauseMutex_;
 
+    std::mutex queueMutex_;
+    std::condition_variable queueCv_;
+    std::deque<std::vector<TransferEntry>> incomingBatches_;
     std::thread dispatcherThread_;
     QTimer telemetryTimer_;
 

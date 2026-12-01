@@ -206,6 +206,27 @@ void TurboQueuePanel::refreshTabStyles() {
 }
 
 void TurboQueuePanel::rebuildRows() {
+    if (activeTab_ == 1) {
+        const int64_t topId = lastSnapshot_.recentHistory.empty() ? -1 : lastSnapshot_.recentHistory.front().id;
+        if (lastRenderedTab_ == 1 &&
+            lastHistoryCount_ == lastSnapshot_.recentHistory.size() &&
+            lastTopHistoryId_ == topId) {
+            return;
+        }
+        lastHistoryCount_ = lastSnapshot_.recentHistory.size();
+        lastTopHistoryId_ = topId;
+    } else if (activeTab_ == 2) {
+        const int64_t topId = lastSnapshot_.failedItems.empty() ? -1 : lastSnapshot_.failedItems.front().id;
+        if (lastRenderedTab_ == 2 &&
+            lastFailedCount_ == lastSnapshot_.failedItems.size() &&
+            lastTopFailedId_ == topId) {
+            return;
+        }
+        lastFailedCount_ = lastSnapshot_.failedItems.size();
+        lastTopFailedId_ = topId;
+    }
+    lastRenderedTab_ = activeTab_;
+
     while (rowsLayout_->count() > 1) {
         QLayoutItem* item = rowsLayout_->takeAt(0);
         if (item->widget()) item->widget()->deleteLater();

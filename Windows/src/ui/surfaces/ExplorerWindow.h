@@ -5,6 +5,7 @@
 #include "ui/widgets/FramelessWindow.h"
 
 #include <QStringList>
+#include <atomic>
 #include <vector>
 
 class QFrame;
@@ -109,6 +110,8 @@ private:
     QFrame* dropOverlay_{nullptr};
 
     TurboQueuePanel* turboPanel_{nullptr};
+    std::atomic<uint64_t> scanEpoch_{0};
+    std::atomic<bool> closed_{false};
 };
 
 } // namespace fluxcopy::ui

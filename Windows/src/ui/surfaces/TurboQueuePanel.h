@@ -37,6 +37,11 @@ private:
     ThemeManager* theme_{nullptr};
     bool collapsed_{false};
     int activeTab_{0};
+    int lastRenderedTab_{-1};
+    size_t lastHistoryCount_{0};
+    size_t lastFailedCount_{0};
+    int64_t lastTopHistoryId_{-1};
+    int64_t lastTopFailedId_{-1};
 
     QLabel* speedLbl_{nullptr};
     QLabel* filesLbl_{nullptr};

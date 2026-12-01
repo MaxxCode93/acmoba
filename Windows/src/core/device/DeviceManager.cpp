@@ -3,8 +3,11 @@
 #include "app/AppConfig.h"
 #include "core/protocol/Flx1Client.h"
 
+#include <QCoreApplication>
 #include <QHostInfo>
+#include <QPointer>
 #include <QThread>
+#include <QThreadPool>
 
 namespace fluxcopy::device {
 
@@ -20,6 +23,7 @@ DeviceManager::~DeviceManager() {
 }
 
 void DeviceManager::start() {
+    stopped_.store(false);
     adb_.setAdbExecutable(config_->adbExecutablePath());
     adb_.startTracking();
     if (config_->enableMdns()) {
@@ -30,6 +34,7 @@ void DeviceManager::start() {
 }
 
 void DeviceManager::stop() {
+    stopped_.store(true);
     pollTimer_.stop();
     adb_.stopTracking();
     mdns_.stop();
@@ -192,29 +197,106 @@ void DeviceManager::rebuildDeviceList() {
 }
 
 void DeviceManager::pollTelemetry() {
-    bool anyUpdated = false;
-    for (auto& ep : devicesById_) {
-        if (ep.linkType == LinkType::UsbAdb && ep.adbAuthorized && !ep.appInstalled) {
-            const bool installed = adb_.isPackageInstalled(ep.adbSerial);
-            if (installed) {
-                packageCacheBySerial_.insert(ep.adbSerial, true);
-                ep.appInstalled = true;
-                ep.hasFluxCopyApp = true;
-                anyUpdated = true;
-            }
-        }
-        if (ep.hasFluxCopyApp && ep.adbAuthorized) {
-            if (ep.linkType == LinkType::UsbAdb) {
-                ep.remotePort = adb_.detectListeningFluxPort(ep.adbSerial, config_->defaultPort());
-                adb_.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
-            }
-            probeFlx1Endpoint(ep);
-            anyUpdated = true;
-        }
+    if (stopped_.load() || devicesById_.isEmpty()) return;
+    if (pollInFlight_.exchange(true)) return;
+
+    struct PollJob {
+        DeviceEndpoint ep;
+        QString pin;
+        bool knownPcLaunched{false};
+    };
+    std::vector<PollJob> jobs;
+    jobs.reserve(static_cast<size_t>(devicesById_.size()));
+    for (const auto& ep : devicesById_) {
+        PollJob j;
+        j.ep = ep;
+        j.pin = !ep.savedPin.isEmpty() ? ep.savedPin : config_->rememberedPin(ep.id);
+        j.knownPcLaunched = pcLaunchedById_.value(ep.id, false);
+        jobs.push_back(std::move(j));
     }
-    if (anyUpdated) {
-        emit devicesChanged(devices());
-    }
+
+    const uint16_t defaultPort = config_->defaultPort();
+    const QString adbExec = adb_.adbExecutable();
+    const QString hostName = QHostInfo::localHostName();
+    const QPointer<DeviceManager> self(this);
+
+    QThreadPool::globalInstance()->start([self, jobs = std::move(jobs), defaultPort, adbExec, hostName]() mutable {
+        AdbBridge adbHelper;
+        adbHelper.setAdbExecutable(adbExec);
+        std::vector<DeviceEndpoint> updated;
+        updated.reserve(jobs.size());
+
+        for (auto& j : jobs) {
+            auto& ep = j.ep;
+            if (ep.linkType == LinkType::UsbAdb && ep.adbAuthorized && !ep.appInstalled) {
+                if (adbHelper.isPackageInstalled(ep.adbSerial)) {
+                    ep.appInstalled = true;
+                    ep.hasFluxCopyApp = true;
+                }
+            }
+            if (ep.hasFluxCopyApp && ep.adbAuthorized) {
+                if (ep.linkType == LinkType::UsbAdb) {
+                    ep.remotePort = adbHelper.detectListeningFluxPort(ep.adbSerial, defaultPort);
+                    adbHelper.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
+                }
+                protocol::Flx1Client client;
+                if (client.connectAndHandshake(ep.host, ep.port, protocol::Role::Control, hostName, j.pin, 1200)) {
+                    ep.engineOnline = true;
+                    if (!client.welcome().deviceName.empty()) {
+                        ep.displayName = QString::fromStdString(client.welcome().deviceName);
+                    }
+                    ep.totalStorageBytes = client.welcome().totalStorageBytes;
+                    ep.freeStorageBytes = client.welcome().freeStorageBytes;
+
+                    const auto metrics = client.deviceMetrics();
+                    if (metrics.ok) {
+                        ep.batteryPercent = metrics.batteryPercent;
+                        ep.batteryTempC = metrics.batteryTempC;
+                        ep.freeStorageBytes = metrics.freeStorageBytes;
+                    }
+                    const auto st = client.engineStatus();
+                    if (st.ok) {
+                        if (st.launchOrigin == protocol::LaunchOrigin::PcAuto) {
+                            ep.startedByPc = true;
+                            ep.lifecycle = LifecycleState::AutoLaunchedByPc;
+                        } else if (st.launchOrigin == protocol::LaunchOrigin::Manual) {
+                            ep.startedByPc = false;
+                            ep.lifecycle = LifecycleState::StartedManually;
+                        }
+                    } else if (j.knownPcLaunched) {
+                        ep.startedByPc = true;
+                        ep.lifecycle = LifecycleState::AutoLaunchedByPc;
+                    } else {
+                        ep.lifecycle = LifecycleState::StartedManually;
+                    }
+                } else {
+                    ep.engineOnline = false;
+                }
+            }
+            updated.push_back(std::move(ep));
+        }
+
+        if (auto* core = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(core, [self, updated = std::move(updated)]() {
+                if (!self) return;
+                self->pollInFlight_.store(false);
+                if (self->stopped_.load()) return;
+                bool anyUpdated = false;
+                for (const auto& ep : updated) {
+                    if (self->devicesById_.contains(ep.id)) {
+                        if (ep.appInstalled) {
+                            self->packageCacheBySerial_.insert(ep.adbSerial, true);
+                        }
+                        self->devicesById_.insert(ep.id, ep);
+                        anyUpdated = true;
+                    }
+                }
+                if (anyUpdated) {
+                    emit self->devicesChanged(self->devices());
+                }
+            }, Qt::QueuedConnection);
+        }
+    });
 }
 
 std::vector<DeviceEndpoint> DeviceManager::devices() const {

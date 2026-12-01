@@ -11,6 +11,7 @@
 #include "ui/widgets/CustomControls.h"
 
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QDragEnterEvent>
@@ -27,11 +28,13 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QThreadPool>
 #include <QTreeView>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -88,17 +91,35 @@ ExplorerWindow::ExplorerWindow(app::FluxCopyApp* app, const device::DeviceEndpoi
     allDevices_ = app_->deviceManager()->devices();
     updateDeviceTelemetry(endpoint_, allDevices_);
 
-    protocol::Flx1Client client;
-    if (client.connectAndHandshake(endpoint_.host, endpoint_.port, protocol::Role::Control,
-                                   QHostInfo::localHostName(), pin, 4000)) {
-        client.listRoots(volumes_);
-    }
-    rebuildVolumes(volumes_);
+    currentPath_ = QStringLiteral("/storage/emulated/0");
+    rebuildBreadcrumbs();
+    refreshCurrentDirectory();
 
-    const QString startPath = !volumes_.empty()
-        ? QString::fromStdString(volumes_.front().path)
-        : QStringLiteral("/storage/emulated/0");
-    navigateToPath(startPath, false);
+    const QPointer<ExplorerWindow> self(this);
+    const QString host = endpoint_.host;
+    const uint16_t port = endpoint_.port;
+    const QString hostName = QHostInfo::localHostName();
+    QThreadPool::globalInstance()->start([self, host, port, pin, hostName]() {
+        protocol::Flx1Client client;
+        std::vector<device::StorageVolume> vols;
+        if (client.connectAndHandshake(host, port, protocol::Role::Control, hostName, pin, 4000)) {
+            client.listRoots(vols);
+        }
+        if (auto* core = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(core, [self, vols = std::move(vols)]() mutable {
+                if (!self || self->closed_.load()) return;
+                self->volumes_ = std::move(vols);
+                self->rebuildVolumes(self->volumes_);
+                if (!self->volumes_.empty() &&
+                    self->currentPath_ == QStringLiteral("/storage/emulated/0")) {
+                    const QString firstRoot = QString::fromStdString(self->volumes_.front().path);
+                    if (firstRoot != self->currentPath_) {
+                        self->navigateToPath(firstRoot, false);
+                    }
+                }
+            }, Qt::QueuedConnection);
+        }
+    });
 }
 
 ExplorerWindow::~ExplorerWindow() = default;
@@ -444,6 +465,7 @@ void ExplorerWindow::buildBody(QVBoxLayout* root) {
     filesLay->addWidget(viewStack_);
 
     dropOverlay_ = new QFrame(filesArea);
+    dropOverlay_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     dropOverlay_->setVisible(false);
     dropOverlay_->setStyleSheet(QStringLiteral(
         "background: rgba(0, 229, 255, 22); border: 2px dashed %1; border-radius: 12px;")
@@ -623,23 +645,38 @@ void ExplorerWindow::rebuildBreadcrumbs() {
 }
 
 void ExplorerWindow::refreshCurrentDirectory() {
+    const uint64_t myEpoch = scanEpoch_.fetch_add(1) + 1;
+    const QString targetPath = currentPath_;
     const QString pin = !endpoint_.savedPin.isEmpty()
         ? endpoint_.savedPin
         : app_->config()->rememberedPin(endpoint_.id);
-    protocol::Flx1Client client;
-    if (!client.connectAndHandshake(endpoint_.host, endpoint_.port, protocol::Role::Control,
-                                    QHostInfo::localHostName(), pin, 4000)) {
-        return;
-    }
 
     uint8_t flags = protocol::ScanNonRecursive;
     if (!app_->config()->ignoreHiddenFiles()) flags |= protocol::ScanIncludeHidden;
     if (!app_->config()->ignoreJunkFiles()) flags |= protocol::ScanIncludeJunk;
 
-    std::vector<device::RemoteFileEntry> entries;
-    if (client.scanTree(currentPath_.toStdString(), flags, entries)) {
-        fileModel_->setEntries(currentPath_, std::move(entries));
-    }
+    const QPointer<ExplorerWindow> self(this);
+    const QString host = endpoint_.host;
+    const uint16_t port = endpoint_.port;
+    const QString hostName = QHostInfo::localHostName();
+
+    QThreadPool::globalInstance()->start([self, myEpoch, targetPath, host, port, pin, hostName, flags]() {
+        protocol::Flx1Client client;
+        std::vector<device::RemoteFileEntry> entries;
+        bool ok = false;
+        if (client.connectAndHandshake(host, port, protocol::Role::Control, hostName, pin, 4000)) {
+            ok = client.scanTree(targetPath.toStdString(), flags, entries);
+        }
+        if (!ok) return;
+
+        if (auto* core = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(core, [self, myEpoch, targetPath, entries = std::move(entries)]() mutable {
+                if (!self || self->closed_.load()) return;
+                if (self->scanEpoch_.load() != myEpoch || self->currentPath_ != targetPath) return;
+                self->fileModel_->setEntries(targetPath, std::move(entries));
+            }, Qt::QueuedConnection);
+        }
+    });
 }
 
 void ExplorerWindow::createNewFolder() {
@@ -791,42 +828,55 @@ void ExplorerWindow::runSyncProfileMenu() {
 }
 
 void ExplorerWindow::enqueueUploadPaths(const QStringList& localPaths) {
-    std::vector<transfer::TransferEntry> tasks;
-    const QString jobId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (localPaths.isEmpty()) return;
+    const QString targetDir = currentPath_;
+    const QString deviceId = endpoint_.id;
+    const QPointer<ExplorerWindow> self(this);
 
-    for (const QString& lp : localPaths) {
-        const QFileInfo fi(lp);
-        if (!fi.exists()) continue;
-        if (fi.isFile()) {
-            transfer::TransferEntry te;
-            te.jobId = jobId.toStdString();
-            te.deviceId = endpoint_.id.toStdString();
-            te.direction = transfer::Direction::PushToPhone;
-            te.sourcePath = fi.absoluteFilePath().toStdString();
-            te.destPath = (currentPath_ + QLatin1Char('/') + fi.fileName()).toStdString();
-            te.sizeBytes = fi.size();
-            te.mtimeMs = fi.lastModified().toMSecsSinceEpoch();
-            tasks.push_back(std::move(te));
-        } else if (fi.isDir()) {
-            const QDir base(fi.absolutePath());
-            QDirIterator it(fi.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
-            while (it.hasNext()) {
-                it.next();
-                const QFileInfo sub = it.fileInfo();
-                const QString rel = base.relativeFilePath(sub.absoluteFilePath()).replace(QLatin1Char('\\'), QLatin1Char('/'));
+    QThreadPool::globalInstance()->start([self, localPaths, targetDir, deviceId]() {
+        std::vector<transfer::TransferEntry> tasks;
+        const QString jobId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+        for (const QString& lp : localPaths) {
+            const QFileInfo fi(lp);
+            if (!fi.exists()) continue;
+            if (fi.isFile()) {
                 transfer::TransferEntry te;
                 te.jobId = jobId.toStdString();
-                te.deviceId = endpoint_.id.toStdString();
+                te.deviceId = deviceId.toStdString();
                 te.direction = transfer::Direction::PushToPhone;
-                te.sourcePath = sub.absoluteFilePath().toStdString();
-                te.destPath = (currentPath_ + QLatin1Char('/') + rel).toStdString();
-                te.sizeBytes = sub.size();
-                te.mtimeMs = sub.lastModified().toMSecsSinceEpoch();
+                te.sourcePath = fi.absoluteFilePath().toStdString();
+                te.destPath = (targetDir + QLatin1Char('/') + fi.fileName()).toStdString();
+                te.sizeBytes = fi.size();
+                te.mtimeMs = fi.lastModified().toMSecsSinceEpoch();
                 tasks.push_back(std::move(te));
+            } else if (fi.isDir()) {
+                const QDir base(fi.absolutePath());
+                QDirIterator it(fi.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
+                while (it.hasNext()) {
+                    it.next();
+                    const QFileInfo sub = it.fileInfo();
+                    const QString rel = base.relativeFilePath(sub.absoluteFilePath()).replace(QLatin1Char('\\'), QLatin1Char('/'));
+                    transfer::TransferEntry te;
+                    te.jobId = jobId.toStdString();
+                    te.deviceId = deviceId.toStdString();
+                    te.direction = transfer::Direction::PushToPhone;
+                    te.sourcePath = sub.absoluteFilePath().toStdString();
+                    te.destPath = (targetDir + QLatin1Char('/') + rel).toStdString();
+                    te.sizeBytes = sub.size();
+                    te.mtimeMs = sub.lastModified().toMSecsSinceEpoch();
+                    tasks.push_back(std::move(te));
+                }
             }
         }
-    }
-    if (!tasks.empty()) engine_.enqueueBatch(std::move(tasks));
+        if (tasks.empty()) return;
+        if (auto* core = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(core, [self, tasks = std::move(tasks)]() mutable {
+                if (!self || self->closed_.load()) return;
+                self->engine_.enqueueBatch(std::move(tasks));
+            }, Qt::QueuedConnection);
+        }
+    });
 }
 
 void ExplorerWindow::enqueueDownloadEntries(
@@ -937,6 +987,8 @@ void ExplorerWindow::resizeEvent(QResizeEvent* event) {
 }
 
 void ExplorerWindow::closeEvent(QCloseEvent* event) {
+    closed_.store(true);
+    scanEpoch_.fetch_add(1);
     engine_.cancelAll();
     emit windowClosed(endpoint_.id);
     FramelessWindow::closeEvent(event);

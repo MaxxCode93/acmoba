@@ -7,6 +7,7 @@
 #include <QMap>
 #include <QObject>
 #include <QTimer>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -62,6 +63,8 @@ private:
     QString manualHost_;
     uint16_t manualPort_{39876};
     QString manualPin_;
+    std::atomic<bool> pollInFlight_{false};
+    std::atomic<bool> stopped_{false};
 };
 
 } // namespace fluxcopy::device

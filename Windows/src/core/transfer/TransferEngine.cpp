@@ -10,7 +10,6 @@
 #include <QMetaObject>
 #include <algorithm>
 #include <chrono>
-#include <queue>
 
 namespace fluxcopy::transfer {
 
@@ -21,7 +20,9 @@ TransferEngine::TransferEngine(app::AppConfig* config, TransferQueueDb* db, QObj
 }
 
 TransferEngine::~TransferEngine() {
+    shuttingDown_.store(true);
     cancelAll();
+    queueCv_.notify_all();
     if (dispatcherThread_.joinable()) {
         dispatcherThread_.join();
     }
@@ -38,32 +39,43 @@ void TransferEngine::setConflictHandler(ConflictCallback handler) {
 
 void TransferEngine::enqueueBatch(std::vector<TransferEntry> entries) {
     if (entries.empty()) return;
-    if (dispatcherThread_.joinable()) {
-        dispatcherThread_.join();
+
+    int64_t batchBytes = 0;
+    for (const auto& e : entries) {
+        batchBytes += e.sizeBytes;
     }
 
     {
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        totalFiles_ = static_cast<int>(entries.size());
-        completedFiles_ = 0;
-        failedFiles_ = 0;
-        totalBytes_ = 0;
-        transferredBytes_ = 0;
-        for (auto& e : entries) {
-            totalBytes_ += e.sizeBytes;
-            if (db_) e.id = db_->insertTask(e);
+        std::lock_guard<std::mutex> qlock(queueMutex_);
+        std::lock_guard<std::mutex> slock(stateMutex_);
+
+        if (!running_.load()) {
+            totalFiles_ = 0;
+            completedFiles_ = 0;
+            failedFiles_ = 0;
+            totalBytes_ = 0;
+            transferredBytes_ = 0;
+            stickyConflict_ = ConflictAction::Ask;
+            windowBytes_.store(0);
+            currentCombinedBps_ = 0.0;
+            lastSampleMs_ = QDateTime::currentMSecsSinceEpoch();
+            cancelled_.store(false);
+            paused_.store(false);
         }
-        stickyConflict_ = ConflictAction::Ask;
+
+        totalFiles_ += static_cast<int>(entries.size());
+        totalBytes_ += batchBytes;
+        running_.store(true);
+        incomingBatches_.push_back(std::move(entries));
     }
 
-    cancelled_.store(false);
-    paused_.store(false);
-    running_.store(true);
-    windowBytes_.store(0);
-    lastSampleMs_ = QDateTime::currentMSecsSinceEpoch();
-    telemetryTimer_.start(350);
-
-    dispatcherThread_ = std::thread(&TransferEngine::runDispatcher, this, std::move(entries));
+    if (!dispatcherThread_.joinable()) {
+        dispatcherThread_ = std::thread(&TransferEngine::dispatcherLoop, this);
+    }
+    if (!telemetryTimer_.isActive()) {
+        telemetryTimer_.start(350);
+    }
+    queueCv_.notify_all();
 }
 
 void TransferEngine::pause() {
@@ -76,9 +88,14 @@ void TransferEngine::resume() {
 }
 
 void TransferEngine::cancelAll() {
+    {
+        std::lock_guard<std::mutex> qlock(queueMutex_);
+        incomingBatches_.clear();
+    }
     cancelled_.store(true);
     paused_.store(false);
     pauseCv_.notify_all();
+    queueCv_.notify_all();
 }
 
 void TransferEngine::sampleTelemetry() {
@@ -132,68 +149,106 @@ std::vector<double> TransferEngine::speedHistory() const {
     return {sparklineMbps_.begin(), sparklineMbps_.end()};
 }
 
-void TransferEngine::runDispatcher(std::vector<TransferEntry> batch) {
-    SchedulerConfig scfg;
-    scfg.smallBatchThresholdBytes = config_->burstThresholdBytes();
-    auto units = AdaptiveScheduler::buildSchedule(batch, scfg);
-
-    const int workerCount = std::clamp(config_->parallelWorkers(), 1, 16);
-    {
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        workers_.assign(static_cast<size_t>(workerCount), WorkerProgress{});
-        for (int i = 0; i < workerCount; ++i) {
-            workers_[static_cast<size_t>(i)].workerId = i + 1;
+void TransferEngine::drainIncomingLocked(std::deque<ScheduledUnit>& pendingUnits) {
+    while (!incomingBatches_.empty()) {
+        auto batch = std::move(incomingBatches_.front());
+        incomingBatches_.pop_front();
+        for (auto& e : batch) {
+            if (db_) e.id = db_->insertTask(e);
+        }
+        SchedulerConfig scfg;
+        scfg.smallBatchThresholdBytes = config_->burstThresholdBytes();
+        auto units = AdaptiveScheduler::buildSchedule(batch, scfg);
+        for (auto& u : units) {
+            pendingUnits.push_back(std::move(u));
         }
     }
+}
 
-    std::queue<ScheduledUnit> queue;
-    for (auto& u : units) queue.push(std::move(u));
-    std::mutex qMutex;
+void TransferEngine::dispatcherLoop() {
+    while (!shuttingDown_.load()) {
+        std::deque<ScheduledUnit> pendingUnits;
+        {
+            std::unique_lock<std::mutex> qlock(queueMutex_);
+            queueCv_.wait(qlock, [this]() {
+                return !incomingBatches_.empty() || shuttingDown_.load();
+            });
+            if (shuttingDown_.load()) break;
+            drainIncomingLocked(pendingUnits);
+        }
 
-    std::vector<std::thread> threads;
-    threads.reserve(static_cast<size_t>(workerCount));
+        if (pendingUnits.empty()) {
+            running_.store(false);
+            continue;
+        }
 
-    for (int i = 0; i < workerCount; ++i) {
-        threads.emplace_back([this, i, &queue, &qMutex]() {
-            QString err;
-            auto client = pool_.openWorkerClient(err);
-            if (!client) return;
-
-            while (!cancelled_.load(std::memory_order_relaxed)) {
-                if (paused_.load(std::memory_order_relaxed)) {
-                    std::unique_lock<std::mutex> plock(pauseMutex_);
-                    pauseCv_.wait(plock, [this]() {
-                        return !paused_.load() || cancelled_.load();
-                    });
-                    if (cancelled_.load()) break;
-                }
-
-                ScheduledUnit unit;
-                {
-                    std::lock_guard<std::mutex> ql(qMutex);
-                    if (queue.empty()) break;
-                    unit = std::move(queue.front());
-                    queue.pop();
-                }
-
-                if (!client->isConnected()) {
-                    client = pool_.openWorkerClient(err);
-                    if (!client) break;
-                }
-                executeUnit(i, unit, *client);
+        const int workerCount = std::clamp(config_->parallelWorkers(), 1, 16);
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            workers_.assign(static_cast<size_t>(workerCount), WorkerProgress{});
+            for (int i = 0; i < workerCount; ++i) {
+                workers_[static_cast<size_t>(i)].workerId = i + 1;
             }
-        });
-    }
+        }
 
-    for (auto& t : threads) {
-        if (t.joinable()) t.join();
-    }
+        while (!shuttingDown_.load() && !cancelled_.load()) {
+            std::vector<std::thread> threads;
+            threads.reserve(static_cast<size_t>(workerCount));
 
-    running_.store(false);
-    QMetaObject::invokeMethod(&telemetryTimer_, "stop", Qt::QueuedConnection);
-    const bool ok = (failedFiles_ == 0 && !cancelled_.load());
-    emit snapshotUpdated(snapshot());
-    emit transferFinished(ok);
+            for (int i = 0; i < workerCount; ++i) {
+                threads.emplace_back([this, i, &pendingUnits]() {
+                    QString err;
+                    auto client = pool_.openWorkerClient(err);
+                    if (!client) return;
+
+                    while (!cancelled_.load(std::memory_order_relaxed) &&
+                           !shuttingDown_.load(std::memory_order_relaxed)) {
+                        if (paused_.load(std::memory_order_relaxed)) {
+                            std::unique_lock<std::mutex> plock(pauseMutex_);
+                            pauseCv_.wait(plock, [this]() {
+                                return !paused_.load() || cancelled_.load() || shuttingDown_.load();
+                            });
+                            if (cancelled_.load() || shuttingDown_.load()) break;
+                        }
+
+                        ScheduledUnit unit;
+                        {
+                            std::lock_guard<std::mutex> ql(queueMutex_);
+                            drainIncomingLocked(pendingUnits);
+                            if (pendingUnits.empty()) break;
+                            unit = std::move(pendingUnits.front());
+                            pendingUnits.pop_front();
+                        }
+
+                        if (!client->isConnected()) {
+                            client = pool_.openWorkerClient(err);
+                            if (!client) break;
+                        }
+                        executeUnit(i, unit, *client);
+                    }
+                });
+            }
+
+            for (auto& t : threads) {
+                if (t.joinable()) t.join();
+            }
+
+            std::lock_guard<std::mutex> ql(queueMutex_);
+            drainIncomingLocked(pendingUnits);
+            if (pendingUnits.empty() || cancelled_.load() || shuttingDown_.load()) {
+                pendingUnits.clear();
+                running_.store(false);
+                break;
+            }
+        }
+
+        if (shuttingDown_.load()) break;
+
+        QMetaObject::invokeMethod(&telemetryTimer_, "stop", Qt::QueuedConnection);
+        const bool ok = (failedFiles_ == 0 && !cancelled_.load());
+        emit snapshotUpdated(snapshot());
+        emit transferFinished(ok);
+    }
 }
 
 void TransferEngine::executeUnit(int workerIdx, const ScheduledUnit& unit, protocol::Flx1Client& client) {
