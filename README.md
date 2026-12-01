@@ -27,13 +27,13 @@ Motor de transferencia ultrarrápido Móvil ↔ PC diseñado desde cero para ree
 
 ## Prueba rápida desde Windows por cable USB (sin límite de 1 copia)
 
-1. Conecta el celular con **Depuración USB** activada y ejecuta en Windows:
+1. Conecta el celular con **Depuración USB** activada y ejecuta en Windows (reemplaza el puerto si la app muestra otro en pantalla):
    ```powershell
-   adb forward tcp:9876 tcp:9876
+   adb forward tcp:39876 tcp:39876
    ```
-2. Prueba listar raíces, escanear o copiar una carpeta completa en **4 hilos paralelos**:
+2. Prueba listar raíces, escanear o copiar una carpeta completa en **4 hilos paralelos** (o añade `--adb` para que configure `adb forward` automáticamente):
    ```powershell
-   python tools/fluxcopy_client.py --host 127.0.0.1 roots
+   python tools/fluxcopy_client.py --adb roots
    python tools/fluxcopy_client.py --host 127.0.0.1 scan /storage/emulated/0/DCIM
    python tools/fluxcopy_client.py --host 127.0.0.1 pull-dir /storage/emulated/0/DCIM/Camera ./BackupCamera --workers 4
    ```

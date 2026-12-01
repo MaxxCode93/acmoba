@@ -34,7 +34,7 @@ data class EngineSettings(
     val keepWakeLockWhileRunning: Boolean = true
 ) {
     companion object {
-        const val DEFAULT_PORT = 9876
+        const val DEFAULT_PORT = 39876
         private val random = SecureRandom()
 
         fun generatePin(): String {
@@ -55,8 +55,17 @@ class SettingsRepository(context: Context) {
         val savedPin = prefs.getString(KEY_PIN, null) ?: EngineSettings.generatePin().also {
             prefs.edit().putString(KEY_PIN, it).apply()
         }
+        var savedPort = prefs.getInt(KEY_PORT, EngineSettings.DEFAULT_PORT).coerceIn(1024, 65535)
+        if (!prefs.getBoolean(KEY_PORT_MIGRATED_V2, false)) {
+            if (savedPort == 9876) {
+                savedPort = EngineSettings.DEFAULT_PORT
+                prefs.edit().putInt(KEY_PORT, savedPort).putBoolean(KEY_PORT_MIGRATED_V2, true).apply()
+            } else {
+                prefs.edit().putBoolean(KEY_PORT_MIGRATED_V2, true).apply()
+            }
+        }
         return EngineSettings(
-            port = prefs.getInt(KEY_PORT, EngineSettings.DEFAULT_PORT).coerceIn(1024, 65535),
+            port = savedPort,
             sessionPin = savedPin,
             trustLocalhostAdb = prefs.getBoolean(KEY_TRUST_ADB, true),
             requirePinOnNetwork = prefs.getBoolean(KEY_REQUIRE_PIN_NET, true),
@@ -99,6 +108,7 @@ class SettingsRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "fluxcopy_prefs"
         private const val KEY_PORT = "port"
+        private const val KEY_PORT_MIGRATED_V2 = "port_migrated_39876"
         private const val KEY_PIN = "session_pin"
         private const val KEY_TRUST_ADB = "trust_adb_localhost"
         private const val KEY_REQUIRE_PIN_NET = "require_pin_network"

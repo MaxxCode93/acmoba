@@ -4,7 +4,8 @@ Cliente de prueba y referencia para el protocolo binario FLX1 de FluxCopy.
 Sin dependencias externas (solo librería estándar de Python 3).
 
 Ejemplos:
-  adb forward tcp:9876 tcp:9876
+  python3 tools/fluxcopy_client.py --adb roots
+  adb forward tcp:39876 tcp:39876
   python3 tools/fluxcopy_client.py --host 127.0.0.1 roots
   python3 tools/fluxcopy_client.py --host 127.0.0.1 scan /storage/emulated/0/DCIM
   python3 tools/fluxcopy_client.py --host 127.0.0.1 pull /storage/emulated/0/DCIM/Camera/foto.jpg ./foto.jpg
@@ -16,6 +17,7 @@ import argparse
 import os
 import socket
 import struct
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -169,7 +171,13 @@ class FluxCopyClient:
 
         magic = recv_exact(self.sock, 4)
         if magic != MAGIC:
-            raise RuntimeError(f"Magic inválido: {magic!r}")
+            if magic.startswith(b"HTTP"):
+                raise RuntimeError(
+                    f"El puerto {self.port} en {self.host} respondió HTTP en lugar de FluxCopy (FLX1). "
+                    f"Otro servicio ocupa el puerto {self.port}. Revisa el puerto exacto que muestra la app FluxCopy "
+                    f"en tu teléfono y pásalo con --port <PUERTO> (o ejecuta 'adb forward tcp:<PUERTO> tcp:<PUERTO>')."
+                )
+            raise RuntimeError(f"Magic inválido en {self.host}:{self.port}: {magic!r}")
         status, server_caps, rec_workers, io_buf, sdk_int, total_b, free_b, dev_len = struct.unpack(
             ">BIBIHqqH", recv_exact(self.sock, 30)
         )
@@ -303,8 +311,9 @@ class FluxCopyClient:
 def main():
     parser = argparse.ArgumentParser(description="Cliente CLI FLX1 para FluxCopy")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=9876)
+    parser.add_argument("--port", type=int, default=39876)
     parser.add_argument("--pin", default="")
+    parser.add_argument("--adb", action="store_true", help="Ejecuta 'adb forward tcp:PORT tcp:PORT' antes de conectar")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("roots")
@@ -327,6 +336,12 @@ def main():
     p_pull_dir.add_argument("--workers", type=int, default=4)
 
     args = parser.parse_args()
+    if args.adb:
+        subprocess.run(
+            ["adb", "forward", f"tcp:{args.port}", f"tcp:{args.port}"],
+            check=True
+        )
+        args.host = "127.0.0.1"
     client = FluxCopyClient(args.host, args.port, args.pin)
     print(f"Conectado a: {client.device_name} (buffer={client.io_buffer_bytes // 1024} KB)")
 

@@ -13,7 +13,7 @@ Principios de diseño:
 
 ## 1. Handshake Inicial de Conexión
 
-Al abrir cualquier socket TCP hacia el servidor (puerto por defecto `9876`):
+Al abrir cualquier socket TCP hacia el servidor (puerto por defecto `39876`):
 
 ### Cliente → Servidor (`HELLO`)
 | Campo | Tipo | Tamaño | Descripción |

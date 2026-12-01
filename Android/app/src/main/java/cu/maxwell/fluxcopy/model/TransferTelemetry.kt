@@ -58,7 +58,7 @@ data class NetworkEndpointInfo(
 data class ServerTelemetryState(
     val isRunning: Boolean = false,
     val isStarting: Boolean = false,
-    val port: Int = 9876,
+    val port: Int = 39876,
     val activeConnections: Int = 0,
     val activeWorkers: List<ActiveWorkerStream> = emptyList(),
     val currentTxBytesPerSec: Long = 0L,
