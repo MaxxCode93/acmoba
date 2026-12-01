@@ -1,6 +1,7 @@
 #include "ui/surfaces/SettingsWindow.h"
 
 #include "app/FluxCopyApp.h"
+#include "core/device/AdbBridge.h"
 #include "core/win/WindowsIntegration.h"
 #include "ui/theme/SvgIcons.h"
 #include "ui/theme/ThemeManager.h"
@@ -286,6 +287,7 @@ QWidget* SettingsWindow::buildWindowsSystemPage() {
     auto* adbLay = new QHBoxLayout(adbWrap);
     adbLay->setContentsMargins(0, 0, 0, 0);
     adbPathEdit_ = new QLineEdit(cfg->adbExecutablePath(), adbWrap);
+    adbPathEdit_->setPlaceholderText(device::AdbBridge::autoDetectAdbExecutable());
     adbPathEdit_->setFixedWidth(210);
     auto* adbBrowse = new QPushButton(QStringLiteral("Examinar"), adbWrap);
     connect(adbBrowse, &QPushButton::clicked, this, [this]() {

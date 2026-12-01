@@ -1,6 +1,7 @@
 #include "core/device/MdnsDiscovery.h"
 
 #include <QDateTime>
+#include <QNetworkInterface>
 #include <QtEndian>
 
 namespace fluxcopy::device {
@@ -38,7 +39,22 @@ MdnsDiscovery::~MdnsDiscovery() {
 void MdnsDiscovery::start() {
     if (active_) return;
     if (socket_.bind(QHostAddress::AnyIPv4, kMdnsPort, QAbstractSocket::ShareAddress | QAbstractSocket::ReuseAddressHint)) {
-        socket_.joinMulticastGroup(QHostAddress(QString::fromLatin1(kMdnsGroup)));
+        const QHostAddress group(QString::fromLatin1(kMdnsGroup));
+        bool joinedAny = false;
+        for (const auto& iface : QNetworkInterface::allInterfaces()) {
+            if (!(iface.flags() & QNetworkInterface::IsUp) ||
+                !(iface.flags() & QNetworkInterface::IsRunning) ||
+                (iface.flags() & QNetworkInterface::IsLoopBack) ||
+                !(iface.flags() & QNetworkInterface::CanMulticast)) {
+                continue;
+            }
+            if (socket_.joinMulticastGroup(group, iface)) {
+                joinedAny = true;
+            }
+        }
+        if (!joinedAny) {
+            socket_.joinMulticastGroup(group);
+        }
     }
     active_ = true;
     sendQuery();

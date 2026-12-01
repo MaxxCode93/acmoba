@@ -54,6 +54,8 @@ private:
     void trackerLoop();
     static std::vector<AdbDeviceRecord> parseDeviceLines(const QString& payload);
     AdbCommandResult runAdbCli(const QStringList& args, int timeoutMs = 15000) const;
+    bool runAdbShellOverDaemon(const QString& serial, const QString& shellCmd, QString& outOutput, int timeoutMs = 4000) const;
+    bool ensureDaemonRunning() const;
     bool queryAdbDaemon(const QString& command, QString& outResponse, int timeoutMs = 3000) const;
 
     QString adbPath_;

@@ -1,12 +1,19 @@
 #include "core/device/AdbBridge.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <chrono>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace fluxcopy::device {
 
@@ -37,6 +44,12 @@ bool readExact(QTcpSocket& sock, QByteArray& out, int n, int timeoutMs) {
     return true;
 }
 
+bool readAdbStatusOnly(QTcpSocket& sock, int timeoutMs) {
+    QByteArray status;
+    if (!readExact(sock, status, 4, timeoutMs)) return false;
+    return status == "OKAY";
+}
+
 bool readAdbStatusAndFrame(QTcpSocket& sock, QString& outPayload, bool hasLengthHeader, int timeoutMs) {
     QByteArray status;
     if (!readExact(sock, status, 4, timeoutMs)) return false;
@@ -54,6 +67,16 @@ bool readAdbStatusAndFrame(QTcpSocket& sock, QString& outPayload, bool hasLength
     if (len > 0 && !readExact(sock, body, len, timeoutMs)) return false;
     outPayload = QString::fromUtf8(body);
     return ok;
+}
+
+void configureHiddenProcess(QProcess& proc) {
+#ifdef Q_OS_WIN
+    proc.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#else
+    Q_UNUSED(proc);
+#endif
 }
 
 } // namespace
@@ -82,14 +105,54 @@ QString AdbBridge::autoDetectAdbExecutable() {
     const QString inPath = QStandardPaths::findExecutable(QStringLiteral("adb"));
     if (!inPath.isEmpty()) return inPath;
 
-    const QStringList candidates = {
-        QDir::homePath() + QStringLiteral("/AppData/Local/Android/Sdk/platform-tools/adb.exe"),
-        QStringLiteral("C:/Android/platform-tools/adb.exe"),
-        QStringLiteral("C:/platform-tools/adb.exe"),
-        QDir::currentPath() + QStringLiteral("/adb.exe")
-    };
+    QStringList candidates;
+    const auto env = QProcessEnvironment::systemEnvironment();
+    for (const char* var : {"ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_SDK_HOME"}) {
+        const QString val = env.value(QString::fromLatin1(var)).trimmed();
+        if (!val.isEmpty()) {
+            candidates << QDir(val).filePath(QStringLiteral("platform-tools/adb.exe"));
+        }
+    }
+
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty()) {
+        candidates << QDir(appDir).filePath(QStringLiteral("adb.exe"))
+                   << QDir(appDir).filePath(QStringLiteral("platform-tools/adb.exe"));
+    }
+
+    const QString localAppData = env.value(QStringLiteral("LOCALAPPDATA")).trimmed();
+    if (!localAppData.isEmpty()) {
+        candidates << QDir(localAppData).filePath(QStringLiteral("Android/Sdk/platform-tools/adb.exe"));
+    }
+    candidates << QDir::homePath() + QStringLiteral("/AppData/Local/Android/Sdk/platform-tools/adb.exe");
+
+#ifdef Q_OS_WIN
+    for (const QString& regKey : {
+             QStringLiteral("HKEY_CURRENT_USER\\Software\\Android Studio"),
+             QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Android Studio"),
+             QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Android Studio")}) {
+        QSettings reg(regKey, QSettings::NativeFormat);
+        const QString sdk = reg.value(QStringLiteral("SdkPath")).toString().trimmed();
+        if (!sdk.isEmpty()) {
+            candidates << QDir(sdk).filePath(QStringLiteral("platform-tools/adb.exe"));
+        }
+    }
+    for (const QChar drive : {QChar('C'), QChar('D'), QChar('E'), QChar('F')}) {
+        const QString root = QString(drive) + QStringLiteral(":/");
+        candidates << root + QStringLiteral("Install/Android/Sdk/platform-tools/adb.exe")
+                   << root + QStringLiteral("Android/Sdk/platform-tools/adb.exe")
+                   << root + QStringLiteral("Android/platform-tools/adb.exe")
+                   << root + QStringLiteral("Sdk/platform-tools/adb.exe")
+                   << root + QStringLiteral("platform-tools/adb.exe");
+    }
+#endif
+
+    candidates << QDir::currentPath() + QStringLiteral("/adb.exe");
+
     for (const auto& c : candidates) {
-        if (QFileInfo::exists(c)) return c;
+        if (QFileInfo::exists(c)) {
+            return QDir::toNativeSeparators(QFileInfo(c).absoluteFilePath());
+        }
     }
     return QStringLiteral("adb");
 }
@@ -106,6 +169,17 @@ void AdbBridge::stopTracking() {
     }
 }
 
+bool AdbBridge::ensureDaemonRunning() const {
+    QTcpSocket probe;
+    probe.connectToHost(QString::fromLatin1(kAdbHost), kAdbPort);
+    if (probe.waitForConnected(400)) {
+        return true;
+    }
+    if (adbPath_.isEmpty()) return false;
+    const auto res = runAdbCli({QStringLiteral("start-server")}, 5000);
+    return res.ok;
+}
+
 bool AdbBridge::queryAdbDaemon(const QString& command, QString& outResponse, int timeoutMs) const {
     QTcpSocket sock;
     sock.connectToHost(QString::fromLatin1(kAdbHost), kAdbPort);
@@ -114,7 +188,46 @@ bool AdbBridge::queryAdbDaemon(const QString& command, QString& outResponse, int
     return readAdbStatusAndFrame(sock, outResponse, true, timeoutMs);
 }
 
+bool AdbBridge::runAdbShellOverDaemon(const QString& serial,
+                                       const QString& shellCmd,
+                                       QString& outOutput,
+                                       int timeoutMs) const {
+    outOutput.clear();
+    QTcpSocket sock;
+    sock.connectToHost(QString::fromLatin1(kAdbHost), kAdbPort);
+    if (!sock.waitForConnected(1500)) return false;
+
+    const QByteArray transport = QStringLiteral("host:transport:%1").arg(serial).toUtf8();
+    if (!sendAdbPacket(sock, transport) || !readAdbStatusOnly(sock, 2000)) {
+        return false;
+    }
+
+    const QByteArray cmd = QStringLiteral("shell:%1").arg(shellCmd).toUtf8();
+    if (!sendAdbPacket(sock, cmd) || !readAdbStatusOnly(sock, 2000)) {
+        return false;
+    }
+
+    QByteArray raw;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline && raw.size() < 512 * 1024) {
+        if (sock.bytesAvailable() > 0) {
+            raw.append(sock.readAll());
+            continue;
+        }
+        if (sock.state() != QAbstractSocket::ConnectedState) break;
+        if (!sock.waitForReadyRead(250)) {
+            if (sock.state() != QAbstractSocket::ConnectedState) break;
+        }
+    }
+    if (sock.bytesAvailable() > 0) {
+        raw.append(sock.readAll());
+    }
+    outOutput = QString::fromUtf8(raw).trimmed();
+    return true;
+}
+
 std::vector<AdbDeviceRecord> AdbBridge::listDevicesOnce() {
+    ensureDaemonRunning();
     QString body;
     if (queryAdbDaemon(QStringLiteral("host:devices-l"), body, 2000)) {
         return parseDeviceLines(body);
@@ -131,6 +244,7 @@ void AdbBridge::trackerLoop() {
         QTcpSocket sock;
         sock.connectToHost(QString::fromLatin1(kAdbHost), kAdbPort);
         if (!sock.waitForConnected(1500)) {
+            ensureDaemonRunning();
             emit devicesUpdated(listDevicesOnce());
             std::this_thread::sleep_for(std::chrono::milliseconds(1500));
             continue;
@@ -195,6 +309,7 @@ std::vector<AdbDeviceRecord> AdbBridge::parseDeviceLines(const QString& payload)
 AdbCommandResult AdbBridge::runAdbCli(const QStringList& args, int timeoutMs) const {
     AdbCommandResult res;
     QProcess proc;
+    configureHiddenProcess(proc);
     proc.start(adbPath_, args);
     if (!proc.waitForStarted(3000)) {
         res.error = QStringLiteral("No se pudo ejecutar adb (%1)").arg(adbPath_);
@@ -213,11 +328,26 @@ AdbCommandResult AdbBridge::runAdbCli(const QStringList& args, int timeoutMs) co
 }
 
 bool AdbBridge::isPackageInstalled(const QString& serial, const QString& packageName) {
+    const QString cmd = QStringLiteral("pm path %1 2>/dev/null || pm list packages %1 2>/dev/null").arg(packageName);
+    QString daemonOut;
+    if (runAdbShellOverDaemon(serial, cmd, daemonOut, 4000)) {
+        if (daemonOut.contains(QStringLiteral("package:"), Qt::CaseInsensitive)) {
+            return true;
+        }
+    }
+
     const auto res = runAdbCli({
         QStringLiteral("-s"), serial,
         QStringLiteral("shell"), QStringLiteral("pm"), QStringLiteral("path"), packageName
     }, 5000);
-    return res.ok && res.output.contains(QStringLiteral("package:"));
+    if (res.ok && res.output.contains(QStringLiteral("package:"))) {
+        return true;
+    }
+    const auto res2 = runAdbCli({
+        QStringLiteral("-s"), serial,
+        QStringLiteral("shell"), QStringLiteral("pm"), QStringLiteral("list"), QStringLiteral("packages"), packageName
+    }, 5000);
+    return res2.ok && res2.output.contains(packageName);
 }
 
 bool AdbBridge::setupTcpForward(const QString& serial, uint16_t localPort, uint16_t remotePort) {
@@ -243,6 +373,15 @@ bool AdbBridge::setupTcpForward(const QString& serial, uint16_t localPort, uint1
 }
 
 bool AdbBridge::removeTcpForward(const QString& serial, uint16_t localPort) {
+    const QString cmd = QStringLiteral("host-serial:%1:killforward:tcp:%2").arg(serial).arg(localPort);
+    QTcpSocket sock;
+    sock.connectToHost(QString::fromLatin1(kAdbHost), kAdbPort);
+    if (sock.waitForConnected(1200) && sendAdbPacket(sock, cmd.toUtf8())) {
+        QString dummy;
+        if (readAdbStatusAndFrame(sock, dummy, false, 1500)) {
+            return true;
+        }
+    }
     const auto cli = runAdbCli({
         QStringLiteral("-s"), serial,
         QStringLiteral("forward"),
@@ -253,15 +392,18 @@ bool AdbBridge::removeTcpForward(const QString& serial, uint16_t localPort) {
 }
 
 uint16_t AdbBridge::detectListeningFluxPort(const QString& serial, uint16_t preferredPort) {
-    // Check /proc/net/tcp6 or /proc/net/tcp on the phone for any listening socket in preferred..preferred+15
-    const auto res = runAdbCli({
-        QStringLiteral("-s"), serial,
-        QStringLiteral("shell"),
-        QStringLiteral("cat /proc/net/tcp6 /proc/net/tcp 2>/dev/null")
-    }, 3000);
-    if (!res.ok) return preferredPort;
+    QString raw;
+    if (!runAdbShellOverDaemon(serial, QStringLiteral("cat /proc/net/tcp6 /proc/net/tcp 2>/dev/null"), raw, 2500)) {
+        const auto res = runAdbCli({
+            QStringLiteral("-s"), serial,
+            QStringLiteral("shell"),
+            QStringLiteral("cat /proc/net/tcp6 /proc/net/tcp 2>/dev/null")
+        }, 3000);
+        if (!res.ok) return preferredPort;
+        raw = res.output;
+    }
 
-    const QStringList lines = res.output.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const QStringList lines = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     for (uint16_t p = preferredPort; p <= preferredPort + 15; ++p) {
         const QString hexPort = QStringLiteral(":%1 ").arg(p, 4, 16, QLatin1Char('0')).toUpper();
         for (const QString& line : lines) {
@@ -274,6 +416,24 @@ uint16_t AdbBridge::detectListeningFluxPort(const QString& serial, uint16_t pref
 }
 
 bool AdbBridge::launchRemoteEngine(const QString& serial, QString& outError) {
+    QString out;
+    const QString fgCmd = QStringLiteral(
+        "am start-foreground-service -n cu.maxwell.fluxcopy/.service.FluxCopyTransferService "
+        "-a cu.maxwell.fluxcopy.action.REMOTE_START");
+    if (runAdbShellOverDaemon(serial, fgCmd, out, 4000) &&
+        !out.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
+        !out.contains(QStringLiteral("Exception"), Qt::CaseInsensitive)) {
+        return true;
+    }
+
+    const QString actCmd = QStringLiteral(
+        "am start -n cu.maxwell.fluxcopy/.MainActivity --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true");
+    if (runAdbShellOverDaemon(serial, actCmd, out, 4000) &&
+        !out.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
+        !out.contains(QStringLiteral("Exception"), Qt::CaseInsensitive)) {
+        return true;
+    }
+
     auto res = runAdbCli({
         QStringLiteral("-s"), serial,
         QStringLiteral("shell"),

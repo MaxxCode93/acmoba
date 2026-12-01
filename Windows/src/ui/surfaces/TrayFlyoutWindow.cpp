@@ -76,6 +76,15 @@ TrayFlyoutWindow::TrayFlyoutWindow(app::FluxCopyApp* app, QWidget* parent)
     titleCol->addWidget(titleLbl);
     titleCol->addWidget(subLabel_);
 
+    auto* refreshBtn = new QPushButton(head);
+    refreshBtn->setObjectName(QStringLiteral("IconBtn"));
+    refreshBtn->setFixedSize(30, 30);
+    refreshBtn->setToolTip(QStringLiteral("Actualizar dispositivos"));
+    refreshBtn->setIcon(SvgIcons::icon(QStringLiteral("refresh"), QColor(app_->theme()->palette().text2), 15));
+    connect(refreshBtn, &QPushButton::clicked, this, [this]() {
+        app_->deviceManager()->refreshNow();
+    });
+
     auto* setBtn = new QPushButton(head);
     setBtn->setObjectName(QStringLiteral("IconBtn"));
     setBtn->setFixedSize(30, 30);
@@ -88,6 +97,7 @@ TrayFlyoutWindow::TrayFlyoutWindow(app::FluxCopyApp* app, QWidget* parent)
 
     headLay->addWidget(logoBox);
     headLay->addLayout(titleCol, 1);
+    headLay->addWidget(refreshBtn);
     headLay->addWidget(setBtn);
     mainLay->addWidget(head);
 
@@ -240,8 +250,9 @@ QWidget* TrayFlyoutWindow::buildDeviceCard(const device::DeviceEndpoint& ep) {
     lay->setContentsMargins(10, 9, 10, 9);
     lay->setSpacing(10);
 
-    const bool missingApp = !ep.hasFluxCopyApp;
-    const QColor iconTint = missingApp ? QColor(pal.warn) : QColor(pal.cyan);
+    const bool unauthorized = (ep.linkType == device::LinkType::UsbAdb && !ep.adbAuthorized);
+    const bool missingApp = !unauthorized && !ep.hasFluxCopyApp;
+    const QColor iconTint = (unauthorized || missingApp) ? QColor(pal.warn) : QColor(pal.cyan);
 
     auto* iconBox = new QFrame(card);
     iconBox->setFixedSize(36, 36);
@@ -262,18 +273,26 @@ QWidget* TrayFlyoutWindow::buildDeviceCard(const device::DeviceEndpoint& ep) {
     auto* nameLbl = new QLabel(ep.displayName, card);
     nameLbl->setStyleSheet(QStringLiteral("font-size: 12.5px; font-weight: 600;"));
     nameRow->addWidget(nameLbl);
-    if (missingApp) {
+    if (unauthorized) {
+        nameRow->addWidget(new BadgeLabel(app_->theme(), BadgeLabel::Kind::Warn, QStringLiteral("Sin autorizar"), false, card));
+    } else if (missingApp) {
         nameRow->addWidget(new BadgeLabel(app_->theme(), BadgeLabel::Kind::Warn, QStringLiteral("Sin app"), false, card));
     } else if (ep.linkType == device::LinkType::WifiMdns) {
         nameRow->addWidget(new BadgeLabel(app_->theme(), BadgeLabel::Kind::Wifi, QStringLiteral("Wi-Fi"), false, card));
+    } else if (ep.engineOnline) {
+        nameRow->addWidget(new BadgeLabel(app_->theme(), BadgeLabel::Kind::Usb, QStringLiteral("Activo"), false, card));
     }
     nameRow->addStretch();
 
     QString metaText;
-    if (missingApp) {
+    if (unauthorized) {
+        metaText = QStringLiteral("Acepta Depuración USB en el teléfono");
+    } else if (missingApp) {
         metaText = QStringLiteral("USB detectado · Instalar FluxCopy");
     } else if (ep.linkType == device::LinkType::UsbAdb) {
-        metaText = QStringLiteral("USB ADB · %1 · %2").arg(ep.port).arg(formatFreeGb(ep.freeStorageBytes));
+        metaText = ep.engineOnline
+            ? QStringLiteral("USB ADB · %1 · %2").arg(ep.port).arg(formatFreeGb(ep.freeStorageBytes))
+            : QStringLiteral("USB ADB · Listo (auto-inicio)");
     } else {
         metaText = QStringLiteral("%1 · %2 · %3").arg(ep.host).arg(ep.port).arg(formatFreeGb(ep.freeStorageBytes));
     }
@@ -287,7 +306,17 @@ QWidget* TrayFlyoutWindow::buildDeviceCard(const device::DeviceEndpoint& ep) {
     lay->addWidget(iconBox);
     lay->addLayout(infoCol, 1);
 
-    if (missingApp) {
+    if (unauthorized) {
+        auto* btnRetry = new QPushButton(card);
+        btnRetry->setObjectName(QStringLiteral("IconBtn"));
+        btnRetry->setFixedSize(28, 28);
+        btnRetry->setToolTip(QStringLiteral("Reintentar detección ADB"));
+        btnRetry->setIcon(SvgIcons::icon(QStringLiteral("refresh"), QColor(pal.warn), 14));
+        connect(btnRetry, &QPushButton::clicked, this, [this]() {
+            app_->deviceManager()->refreshNow();
+        });
+        lay->addWidget(btnRetry);
+    } else if (missingApp) {
         auto* btnInstall = new QPushButton(card);
         btnInstall->setObjectName(QStringLiteral("IconBtn"));
         btnInstall->setFixedSize(28, 28);

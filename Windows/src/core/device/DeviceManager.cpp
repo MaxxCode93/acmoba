@@ -36,6 +36,7 @@ void DeviceManager::stop() {
 }
 
 void DeviceManager::refreshNow() {
+    packageCacheBySerial_.clear();
     adb_.setAdbExecutable(config_->adbExecutablePath());
     latestAdb_ = adb_.listDevicesOnce();
     if (config_->enableMdns()) {
@@ -126,10 +127,12 @@ void DeviceManager::rebuildDeviceList() {
         ep.savedPin = config_->rememberedPin(id);
 
         if (ep.adbAuthorized) {
-            const bool installed = packageCacheBySerial_.contains(rec.serial)
-                ? packageCacheBySerial_.value(rec.serial)
+            const bool installed = packageCacheBySerial_.value(rec.serial, false)
+                ? true
                 : adb_.isPackageInstalled(rec.serial);
-            packageCacheBySerial_.insert(rec.serial, installed);
+            if (installed) {
+                packageCacheBySerial_.insert(rec.serial, true);
+            }
             ep.appInstalled = installed;
             ep.hasFluxCopyApp = installed;
 
