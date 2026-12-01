@@ -96,7 +96,7 @@ class FluxCopyTransferService : Service() {
                 startForeground(NOTIFICATION_ID, initialNotification)
             }
         } catch (ex: Exception) {
-            app.telemetryTracker.appendLog(
+            app.telemetryTracker.log(
                 EngineLogLevel.WARN,
                 "Inicio en primer plano bloqueado por el sistema (${ex.javaClass.simpleName}); esperando fallback"
             )
