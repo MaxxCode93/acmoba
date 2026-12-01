@@ -39,12 +39,14 @@ public:
 
     std::vector<AdbDeviceRecord> listDevicesOnce();
     bool isPackageInstalled(const QString& serial, const QString& packageName = QStringLiteral("cu.maxwell.fluxcopy"));
+    QString resolveFluxPackage(const QString& serial);
     bool setupTcpForward(const QString& serial, uint16_t localPort, uint16_t remotePort);
     bool removeTcpForward(const QString& serial, uint16_t localPort);
     uint16_t detectListeningFluxPort(const QString& serial, uint16_t preferredPort);
 
     bool launchRemoteEngine(const QString& serial, QString& outError);
     bool launchRemoteActivityFallback(const QString& serial, QString& outError);
+    QString diagnoseLaunchState(const QString& serial, uint16_t preferredPort);
     AdbCommandResult installApk(const QString& serial, const QString& apkPath);
     AdbCommandResult pushFileToDownloads(const QString& serial, const QString& localPath, const QString& fileName);
 

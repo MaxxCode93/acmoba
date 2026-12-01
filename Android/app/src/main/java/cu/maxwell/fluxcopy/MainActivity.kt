@@ -44,6 +44,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import cu.maxwell.fluxcopy.service.FluxCopyTransferService
 import cu.maxwell.fluxcopy.ui.FluxCopyViewModel
 import cu.maxwell.fluxcopy.ui.screens.DashboardScreen
@@ -51,11 +52,14 @@ import cu.maxwell.fluxcopy.ui.screens.MonitorScreen
 import cu.maxwell.fluxcopy.ui.screens.SettingsScreen
 import cu.maxwell.fluxcopy.ui.theme.FluxCopyColors
 import cu.maxwell.fluxcopy.ui.theme.FluxCopyTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: FluxCopyViewModel by viewModels()
-    private var pendingMoveToBack = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -89,20 +93,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (pendingMoveToBack) {
-            pendingMoveToBack = false
-            moveTaskToBack(true)
-            return
-        }
         viewModel.refreshSystemStatus()
     }
 
     private fun handleRemoteLaunchIntent(intent: Intent?): Boolean {
         if (intent?.getBooleanExtra(EXTRA_REMOTE_START, false) == true) {
             intent.removeExtra(EXTRA_REMOTE_START)
-            pendingMoveToBack = true
             FluxCopyTransferService.startRemote(this)
-            moveTaskToBack(true)
+            val tracker = (application as FluxCopyApplication).telemetryTracker
+            lifecycleScope.launch {
+                withTimeoutOrNull(2500L) {
+                    tracker.state.first { it.isRunning }
+                }
+                delay(120L)
+                moveTaskToBack(true)
+            }
             return true
         }
         return false

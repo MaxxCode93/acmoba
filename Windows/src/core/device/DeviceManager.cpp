@@ -386,7 +386,7 @@ bool DeviceManager::ensureEngineReady(const QString& deviceId, bool allowAutoLau
 
     QString fallbackErr;
     if (adb_.launchRemoteActivityFallback(ep.adbSerial, fallbackErr)) {
-        if (pollUntilReady(18)) {
+        if (pollUntilReady(30)) {
             return true;
         }
         if (!outError.isEmpty()) {
@@ -394,9 +394,10 @@ bool DeviceManager::ensureEngineReady(const QString& deviceId, bool allowAutoLau
         }
     }
 
+    const QString diag = adb_.diagnoseLaunchState(ep.adbSerial, config_->defaultPort());
     outError = !fallbackErr.isEmpty()
-        ? fallbackErr
-        : QStringLiteral("Tiempo de espera agotado al iniciar FluxCopy en el teléfono");
+        ? QStringLiteral("%1 (%2)").arg(fallbackErr, diag)
+        : QStringLiteral("Tiempo de espera agotado al iniciar FluxCopy en el teléfono (%1)").arg(diag);
     return false;
 }
 

@@ -328,6 +328,9 @@ AdbCommandResult AdbBridge::runAdbCli(const QStringList& args, int timeoutMs) co
 }
 
 bool AdbBridge::isPackageInstalled(const QString& serial, const QString& packageName) {
+    if (packageName == QLatin1String("cu.maxwell.fluxcopy")) {
+        return !resolveFluxPackage(serial).isEmpty();
+    }
     const QString cmd = QStringLiteral("pm path %1 2>/dev/null || pm list packages %1 2>/dev/null").arg(packageName);
     QString daemonOut;
     if (runAdbShellOverDaemon(serial, cmd, daemonOut, 4000)) {
@@ -348,6 +351,31 @@ bool AdbBridge::isPackageInstalled(const QString& serial, const QString& package
         QStringLiteral("shell"), QStringLiteral("pm"), QStringLiteral("list"), QStringLiteral("packages"), packageName
     }, 5000);
     return res2.ok && res2.output.contains(packageName);
+}
+
+QString AdbBridge::resolveFluxPackage(const QString& serial) {
+    QString out;
+    const QString cmd = QStringLiteral("pm list packages cu.maxwell.fluxcopy 2>/dev/null");
+    if (!runAdbShellOverDaemon(serial, cmd, out, 4000)) {
+        const auto res = runAdbCli({
+            QStringLiteral("-s"), serial,
+            QStringLiteral("shell"), QStringLiteral("pm"), QStringLiteral("list"), QStringLiteral("packages"),
+            QStringLiteral("cu.maxwell.fluxcopy")
+        }, 5000);
+        if (res.ok) out = res.output;
+    }
+
+    const QStringList lines = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    bool hasMain = false;
+    bool hasDebug = false;
+    for (const QString& raw : lines) {
+        const QString line = raw.trimmed();
+        if (line == QLatin1String("package:cu.maxwell.fluxcopy")) hasMain = true;
+        else if (line == QLatin1String("package:cu.maxwell.fluxcopy.debug")) hasDebug = true;
+    }
+    if (hasMain) return QStringLiteral("cu.maxwell.fluxcopy");
+    if (hasDebug) return QStringLiteral("cu.maxwell.fluxcopy.debug");
+    return {};
 }
 
 bool AdbBridge::setupTcpForward(const QString& serial, uint16_t localPort, uint16_t remotePort) {
@@ -416,23 +444,28 @@ uint16_t AdbBridge::detectListeningFluxPort(const QString& serial, uint16_t pref
 }
 
 bool AdbBridge::launchRemoteEngine(const QString& serial, QString& outError) {
+    QString pkg = resolveFluxPackage(serial);
+    if (pkg.isEmpty()) pkg = QStringLiteral("cu.maxwell.fluxcopy");
+
     auto looksOk = [](const QString& txt) {
         return !txt.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
                !txt.contains(QStringLiteral("Exception"), Qt::CaseInsensitive) &&
-               !txt.contains(QStringLiteral("Not allowed"), Qt::CaseInsensitive);
+               !txt.contains(QStringLiteral("Not allowed"), Qt::CaseInsensitive) &&
+               !txt.contains(QStringLiteral("Permission Denial"), Qt::CaseInsensitive);
     };
 
     QString out;
+    const QString svcComp = QStringLiteral("%1/cu.maxwell.fluxcopy.service.FluxCopyTransferService").arg(pkg);
     const QString fgUserCmd = QStringLiteral(
-        "am start-foreground-service --user 0 -n cu.maxwell.fluxcopy/.service.FluxCopyTransferService "
-        "-a cu.maxwell.fluxcopy.action.REMOTE_START");
+        "cmd deviceidle whitelist +%1 >/dev/null 2>&1; "
+        "am start-foreground-service --user 0 -n %2 -a cu.maxwell.fluxcopy.action.REMOTE_START")
+                                  .arg(pkg, svcComp);
     if (runAdbShellOverDaemon(serial, fgUserCmd, out, 4000) && looksOk(out)) {
         return true;
     }
 
     const QString fgCmd = QStringLiteral(
-        "am start-foreground-service -n cu.maxwell.fluxcopy/.service.FluxCopyTransferService "
-        "-a cu.maxwell.fluxcopy.action.REMOTE_START");
+        "am start-foreground-service -n %1 -a cu.maxwell.fluxcopy.action.REMOTE_START").arg(svcComp);
     if (runAdbShellOverDaemon(serial, fgCmd, out, 4000) && looksOk(out)) {
         return true;
     }
@@ -441,7 +474,7 @@ bool AdbBridge::launchRemoteEngine(const QString& serial, QString& outError) {
         QStringLiteral("-s"), serial,
         QStringLiteral("shell"),
         QStringLiteral("am"), QStringLiteral("start-foreground-service"),
-        QStringLiteral("-n"), QStringLiteral("cu.maxwell.fluxcopy/.service.FluxCopyTransferService"),
+        QStringLiteral("-n"), svcComp,
         QStringLiteral("-a"), QStringLiteral("cu.maxwell.fluxcopy.action.REMOTE_START")
     }, 6000);
     if (res.ok && looksOk(res.output)) {
@@ -452,20 +485,25 @@ bool AdbBridge::launchRemoteEngine(const QString& serial, QString& outError) {
 }
 
 bool AdbBridge::launchRemoteActivityFallback(const QString& serial, QString& outError) {
+    QString pkg = resolveFluxPackage(serial);
+    if (pkg.isEmpty()) pkg = QStringLiteral("cu.maxwell.fluxcopy");
+
     auto looksOk = [](const QString& txt) {
         return !txt.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
-               !txt.contains(QStringLiteral("Exception"), Qt::CaseInsensitive);
+               !txt.contains(QStringLiteral("Exception"), Qt::CaseInsensitive) &&
+               !txt.contains(QStringLiteral("Permission Denial"), Qt::CaseInsensitive);
     };
 
     QString out;
+    const QString actComp = QStringLiteral("%1/cu.maxwell.fluxcopy.MainActivity").arg(pkg);
     const QString actUserCmd = QStringLiteral(
-        "am start --user 0 -n cu.maxwell.fluxcopy/.MainActivity --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true");
+        "am start --user 0 -n %1 --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true").arg(actComp);
     if (runAdbShellOverDaemon(serial, actUserCmd, out, 4000) && looksOk(out)) {
         return true;
     }
 
     const QString actCmd = QStringLiteral(
-        "am start -n cu.maxwell.fluxcopy/.MainActivity --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true");
+        "am start -n %1 --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true").arg(actComp);
     if (runAdbShellOverDaemon(serial, actCmd, out, 4000) && looksOk(out)) {
         return true;
     }
@@ -474,7 +512,7 @@ bool AdbBridge::launchRemoteActivityFallback(const QString& serial, QString& out
         QStringLiteral("-s"), serial,
         QStringLiteral("shell"),
         QStringLiteral("am"), QStringLiteral("start"),
-        QStringLiteral("-n"), QStringLiteral("cu.maxwell.fluxcopy/.MainActivity"),
+        QStringLiteral("-n"), actComp,
         QStringLiteral("--ez"), QStringLiteral("cu.maxwell.fluxcopy.EXTRA_REMOTE_START"), QStringLiteral("true")
     }, 6000);
     if (fallback.ok && looksOk(fallback.output)) {
@@ -483,6 +521,19 @@ bool AdbBridge::launchRemoteActivityFallback(const QString& serial, QString& out
 
     outError = !fallback.error.isEmpty() ? fallback.error : (!fallback.output.isEmpty() ? fallback.output : out);
     return false;
+}
+
+QString AdbBridge::diagnoseLaunchState(const QString& serial, uint16_t preferredPort) {
+    const QString pkg = resolveFluxPackage(serial);
+    QString pidOut;
+    if (!pkg.isEmpty()) {
+        runAdbShellOverDaemon(serial, QStringLiteral("pidof %1 2>/dev/null").arg(pkg), pidOut, 2000);
+    }
+    const uint16_t port = detectListeningFluxPort(serial, preferredPort);
+    return QStringLiteral("pkg=%1, pid=%2, puerto=%3")
+        .arg(pkg.isEmpty() ? QStringLiteral("no-instalada") : pkg,
+             pidOut.isEmpty() ? QStringLiteral("inactivo") : pidOut,
+             QString::number(port));
 }
 
 AdbCommandResult AdbBridge::installApk(const QString& serial, const QString& apkPath) {
