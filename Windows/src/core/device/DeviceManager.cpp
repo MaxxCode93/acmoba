@@ -75,12 +75,13 @@ uint16_t DeviceManager::allocateLocalPortForSerial(const QString& serial) {
     return candidate;
 }
 
-bool DeviceManager::probeFlx1Endpoint(DeviceEndpoint& ep) {
+bool DeviceManager::probeFlx1Endpoint(DeviceEndpoint& ep, QString* outLastError, int timeoutMs) {
     protocol::Flx1Client client;
     const QString pin = !ep.savedPin.isEmpty() ? ep.savedPin : config_->rememberedPin(ep.id);
     if (!client.connectAndHandshake(ep.host, ep.port, protocol::Role::Control,
-                                    QHostInfo::localHostName(), pin, 1200)) {
+                                    QHostInfo::localHostName(), pin, timeoutMs)) {
         ep.engineOnline = false;
+        if (outLastError) *outLastError = client.lastError();
         return false;
     }
     ep.engineOnline = true;
@@ -330,10 +331,16 @@ bool DeviceManager::ensureEngineReady(const QString& deviceId, bool allowAutoLau
         adb_.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
     }
 
-    if (probeFlx1Endpoint(ep)) {
+    QString probeErr;
+    if (probeFlx1Endpoint(ep, &probeErr, 800)) {
         devicesById_.insert(deviceId, ep);
         emit devicesChanged(devices());
         return true;
+    }
+    if (probeErr.contains(QStringLiteral("PIN"), Qt::CaseInsensitive) ||
+        probeErr.contains(QStringLiteral("Auth"), Qt::CaseInsensitive)) {
+        outError = probeErr;
+        return false;
     }
 
     if (!allowAutoLaunch || ep.linkType != LinkType::UsbAdb || !config_->autoLaunchAndroid()) {
@@ -345,19 +352,51 @@ bool DeviceManager::ensureEngineReady(const QString& deviceId, bool allowAutoLau
         return false;
     }
 
-    for (int attempt = 0; attempt < 24; ++attempt) {
-        QThread::msleep(200);
-        ep.remotePort = adb_.detectListeningFluxPort(ep.adbSerial, config_->defaultPort());
-        adb_.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
-        if (probeFlx1Endpoint(ep)) {
-            pcLaunchedById_.insert(deviceId, ep.startedByPc);
-            devicesById_.insert(deviceId, ep);
-            emit devicesChanged(devices());
+    auto pollUntilReady = [&](int maxAttempts) -> bool {
+        for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 40);
+            QThread::msleep(180);
+            const uint16_t detected = adb_.detectListeningFluxPort(ep.adbSerial, config_->defaultPort());
+            if (detected != ep.remotePort || attempt == 0) {
+                ep.remotePort = detected;
+                adb_.setupTcpForward(ep.adbSerial, ep.port, ep.remotePort);
+            }
+            probeErr.clear();
+            if (probeFlx1Endpoint(ep, &probeErr, 600)) {
+                pcLaunchedById_.insert(deviceId, ep.startedByPc);
+                devicesById_.insert(deviceId, ep);
+                emit devicesChanged(devices());
+                return true;
+            }
+            if (probeErr.contains(QStringLiteral("PIN"), Qt::CaseInsensitive) ||
+                probeErr.contains(QStringLiteral("Auth"), Qt::CaseInsensitive)) {
+                outError = probeErr;
+                return false;
+            }
+        }
+        return false;
+    };
+
+    if (pollUntilReady(8)) {
+        return true;
+    }
+    if (!outError.isEmpty()) {
+        return false;
+    }
+
+    QString fallbackErr;
+    if (adb_.launchRemoteActivityFallback(ep.adbSerial, fallbackErr)) {
+        if (pollUntilReady(18)) {
             return true;
+        }
+        if (!outError.isEmpty()) {
+            return false;
         }
     }
 
-    outError = QStringLiteral("Tiempo de espera agotado al iniciar FluxCopy en el teléfono");
+    outError = !fallbackErr.isEmpty()
+        ? fallbackErr
+        : QStringLiteral("Tiempo de espera agotado al iniciar FluxCopy en el teléfono");
     return false;
 }
 

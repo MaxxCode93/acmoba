@@ -55,6 +55,7 @@ import cu.maxwell.fluxcopy.ui.theme.FluxCopyTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: FluxCopyViewModel by viewModels()
+    private var pendingMoveToBack = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -65,8 +66,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestStartupPermissionsIfNeeded()
-        handleRemoteLaunchIntent(intent)
+        val launchedByPc = handleRemoteLaunchIntent(intent)
+        if (!launchedByPc) {
+            requestStartupPermissionsIfNeeded()
+        }
 
         setContent {
             FluxCopyTheme {
@@ -86,14 +89,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (pendingMoveToBack) {
+            pendingMoveToBack = false
+            moveTaskToBack(true)
+            return
+        }
         viewModel.refreshSystemStatus()
     }
 
-    private fun handleRemoteLaunchIntent(intent: Intent?) {
+    private fun handleRemoteLaunchIntent(intent: Intent?): Boolean {
         if (intent?.getBooleanExtra(EXTRA_REMOTE_START, false) == true) {
+            intent.removeExtra(EXTRA_REMOTE_START)
+            pendingMoveToBack = true
             FluxCopyTransferService.startRemote(this)
             moveTaskToBack(true)
+            return true
         }
+        return false
     }
 
     companion object {

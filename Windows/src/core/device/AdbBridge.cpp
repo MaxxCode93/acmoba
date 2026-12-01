@@ -416,21 +416,24 @@ uint16_t AdbBridge::detectListeningFluxPort(const QString& serial, uint16_t pref
 }
 
 bool AdbBridge::launchRemoteEngine(const QString& serial, QString& outError) {
+    auto looksOk = [](const QString& txt) {
+        return !txt.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
+               !txt.contains(QStringLiteral("Exception"), Qt::CaseInsensitive) &&
+               !txt.contains(QStringLiteral("Not allowed"), Qt::CaseInsensitive);
+    };
+
     QString out;
-    const QString fgCmd = QStringLiteral(
-        "am start-foreground-service -n cu.maxwell.fluxcopy/.service.FluxCopyTransferService "
+    const QString fgUserCmd = QStringLiteral(
+        "am start-foreground-service --user 0 -n cu.maxwell.fluxcopy/.service.FluxCopyTransferService "
         "-a cu.maxwell.fluxcopy.action.REMOTE_START");
-    if (runAdbShellOverDaemon(serial, fgCmd, out, 4000) &&
-        !out.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
-        !out.contains(QStringLiteral("Exception"), Qt::CaseInsensitive)) {
+    if (runAdbShellOverDaemon(serial, fgUserCmd, out, 4000) && looksOk(out)) {
         return true;
     }
 
-    const QString actCmd = QStringLiteral(
-        "am start -n cu.maxwell.fluxcopy/.MainActivity --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true");
-    if (runAdbShellOverDaemon(serial, actCmd, out, 4000) &&
-        !out.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
-        !out.contains(QStringLiteral("Exception"), Qt::CaseInsensitive)) {
+    const QString fgCmd = QStringLiteral(
+        "am start-foreground-service -n cu.maxwell.fluxcopy/.service.FluxCopyTransferService "
+        "-a cu.maxwell.fluxcopy.action.REMOTE_START");
+    if (runAdbShellOverDaemon(serial, fgCmd, out, 4000) && looksOk(out)) {
         return true;
     }
 
@@ -441,7 +444,29 @@ bool AdbBridge::launchRemoteEngine(const QString& serial, QString& outError) {
         QStringLiteral("-n"), QStringLiteral("cu.maxwell.fluxcopy/.service.FluxCopyTransferService"),
         QStringLiteral("-a"), QStringLiteral("cu.maxwell.fluxcopy.action.REMOTE_START")
     }, 6000);
-    if (res.ok && !res.output.contains(QStringLiteral("Error"), Qt::CaseInsensitive)) {
+    if (res.ok && looksOk(res.output)) {
+        return true;
+    }
+
+    return launchRemoteActivityFallback(serial, outError);
+}
+
+bool AdbBridge::launchRemoteActivityFallback(const QString& serial, QString& outError) {
+    auto looksOk = [](const QString& txt) {
+        return !txt.contains(QStringLiteral("Error"), Qt::CaseInsensitive) &&
+               !txt.contains(QStringLiteral("Exception"), Qt::CaseInsensitive);
+    };
+
+    QString out;
+    const QString actUserCmd = QStringLiteral(
+        "am start --user 0 -n cu.maxwell.fluxcopy/.MainActivity --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true");
+    if (runAdbShellOverDaemon(serial, actUserCmd, out, 4000) && looksOk(out)) {
+        return true;
+    }
+
+    const QString actCmd = QStringLiteral(
+        "am start -n cu.maxwell.fluxcopy/.MainActivity --ez cu.maxwell.fluxcopy.EXTRA_REMOTE_START true");
+    if (runAdbShellOverDaemon(serial, actCmd, out, 4000) && looksOk(out)) {
         return true;
     }
 
@@ -452,11 +477,11 @@ bool AdbBridge::launchRemoteEngine(const QString& serial, QString& outError) {
         QStringLiteral("-n"), QStringLiteral("cu.maxwell.fluxcopy/.MainActivity"),
         QStringLiteral("--ez"), QStringLiteral("cu.maxwell.fluxcopy.EXTRA_REMOTE_START"), QStringLiteral("true")
     }, 6000);
-    if (fallback.ok) {
+    if (fallback.ok && looksOk(fallback.output)) {
         return true;
     }
 
-    outError = !fallback.error.isEmpty() ? fallback.error : (!res.error.isEmpty() ? res.error : res.output);
+    outError = !fallback.error.isEmpty() ? fallback.error : (!fallback.output.isEmpty() ? fallback.output : out);
     return false;
 }
 

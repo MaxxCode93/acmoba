@@ -44,6 +44,7 @@ public:
     uint16_t detectListeningFluxPort(const QString& serial, uint16_t preferredPort);
 
     bool launchRemoteEngine(const QString& serial, QString& outError);
+    bool launchRemoteActivityFallback(const QString& serial, QString& outError);
     AdbCommandResult installApk(const QString& serial, const QString& apkPath);
     AdbCommandResult pushFileToDownloads(const QString& serial, const QString& localPath, const QString& fileName);
 

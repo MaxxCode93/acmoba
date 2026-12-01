@@ -84,15 +84,24 @@ class FluxCopyTransferService : Service() {
         val settings = app.settingsRepository.settings.value
 
         val initialNotification = buildNotification(app.telemetryTracker.state.value, settings.port)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                initialNotification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    initialNotification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, initialNotification)
+            }
+        } catch (ex: Exception) {
+            app.telemetryTracker.appendLog(
+                EngineLogLevel.WARN,
+                "Inicio en primer plano bloqueado por el sistema (${ex.javaClass.simpleName}); esperando fallback"
             )
-        } else {
-            startForeground(NOTIFICATION_ID, initialNotification)
+            stopSelf()
+            return
         }
 
         val existing = tcpServer

@@ -47,7 +47,7 @@ private slots:
 private:
     void rebuildDeviceList();
     uint16_t allocateLocalPortForSerial(const QString& serial);
-    bool probeFlx1Endpoint(DeviceEndpoint& ep);
+    bool probeFlx1Endpoint(DeviceEndpoint& ep, QString* outLastError = nullptr, int timeoutMs = 1200);
 
     app::AppConfig* config_{nullptr};
     AdbBridge adb_;
