@@ -20,7 +20,7 @@ Motor de transferencia ultrarrápido Móvil ↔ PC diseñado desde cero para ree
 
 ## Cómo compilar la App Android
 
-1. Abre la carpeta `Android/` en **Android Studio** con JDK 17 (usa **Gradle 9.8.0**, **AGP 9.4.1**, **Kotlin 2.4.20** y **SDK 36** configurados en `Android/gradle/libs.versions.toml`).
+1. Abre la carpeta `Android/` en **Android Studio** con JDK 17 (usa **Gradle 9.8.0**, **AGP 9.4.1**, **Kotlin 2.4.20** y **SDK 37** configurados en `Android/gradle/libs.versions.toml`).
 2. Android Studio usará tu caché local de Gradle para sincronizar y podrás compilar o instalar directamente en tu teléfono (`Run` o `Build APK`).
    *(Si prefieres consola y tienes Gradle instalado: `cd Android && gradle wrapper && ./gradlew assembleDebug --offline`.)*
 3. Al abrir **FluxCopy** en el teléfono, concede el permiso **"Acceso a todos los archivos"** y presiona **Iniciar FluxCopy**.

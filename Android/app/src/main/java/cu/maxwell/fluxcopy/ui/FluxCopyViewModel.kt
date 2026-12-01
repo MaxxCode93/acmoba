@@ -60,7 +60,9 @@ class FluxCopyViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleServer() {
-        if (telemetry.value.isRunning) {
+        val curr = telemetry.value
+        if (curr.isStarting) return
+        if (curr.isRunning) {
             FluxCopyTransferService.stop(app)
         } else {
             FluxCopyTransferService.start(app)

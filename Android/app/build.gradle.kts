@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "cu.maxwell.fluxcopy"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "cu.maxwell.fluxcopy"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
 

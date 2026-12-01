@@ -56,11 +56,11 @@ class FluxCopyTransferService : Service() {
             ACTION_REFRESH_ENDPOINTS -> {
                 val app = application as FluxCopyApplication
                 app.telemetryTracker.updateEndpoints(NsdAnnouncer.discoverEndpoints())
-                return START_STICKY
+                return START_NOT_STICKY
             }
             else -> {
                 startEngine()
-                return START_STICKY
+                return START_NOT_STICKY
             }
         }
     }
@@ -81,37 +81,53 @@ class FluxCopyTransferService : Service() {
             startForeground(NOTIFICATION_ID, initialNotification)
         }
 
-        if (tcpServer == null) {
-            if (settings.keepWakeLockWhileRunning) {
-                acquireLocks()
-            }
-            val server = FluxCopyTcpServer(
-                context = this,
-                settingsProvider = { app.settingsRepository.settings.value },
-                storageInspector = app.storageInspector,
-                telemetry = app.telemetryTracker
-            )
-            tcpServer = server
-            server.start(settings.port)
-
-            if (settings.enableNsdDiscovery) {
-                val announcer = NsdAnnouncer(this, app.telemetryTracker)
-                nsdAnnouncer = announcer
-                announcer.register(settings.port)
-            }
-
-            observeTelemetryForNotification(app)
+        val existing = tcpServer
+        if (existing != null && existing.isActiveOrStarting) {
+            return
         }
+
+        if (settings.keepWakeLockWhileRunning) {
+            acquireLocks()
+        }
+
+        val server = FluxCopyTcpServer(
+            context = this,
+            settingsProvider = { app.settingsRepository.settings.value },
+            storageInspector = app.storageInspector,
+            telemetry = app.telemetryTracker
+        )
+        tcpServer = server
+
+        server.start(
+            preferredPort = settings.port,
+            onBound = { actualPort ->
+                serviceScope.launch {
+                    if (settings.enableNsdDiscovery) {
+                        val announcer = NsdAnnouncer(this@FluxCopyTransferService, app.telemetryTracker)
+                        nsdAnnouncer = announcer
+                        announcer.register(actualPort)
+                    }
+                    observeTelemetryForNotification(app)
+                }
+            },
+            onFatalFailure = {
+                serviceScope.launch {
+                    stopEnginePreservingError()
+                    stopSelf()
+                }
+            }
+        )
     }
 
     private fun observeTelemetryForNotification(app: FluxCopyApplication) {
         telemetryJob?.cancel()
         telemetryJob = serviceScope.launch {
-            var lastNotifyText = ""
+            var lastNotifyKey = ""
             app.telemetryTracker.state.collectLatest { state ->
                 val text = formatNotificationSummary(state)
-                if (text != lastNotifyText) {
-                    lastNotifyText = text
+                val key = "${state.isRunning}|${state.port}|$text"
+                if (key != lastNotifyKey) {
+                    lastNotifyKey = key
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(NOTIFICATION_ID, buildNotification(state, state.port))
                 }
@@ -125,6 +141,16 @@ class FluxCopyTransferService : Service() {
         nsdAnnouncer?.unregister()
         nsdAnnouncer = null
         tcpServer?.stop()
+        tcpServer = null
+        releaseLocks()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+
+    private fun stopEnginePreservingError() {
+        telemetryJob?.cancel()
+        telemetryJob = null
+        nsdAnnouncer?.unregister()
+        nsdAnnouncer = null
         tcpServer = null
         releaseLocks()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -210,10 +236,15 @@ class FluxCopyTransferService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val title = when {
+            state.isRunning -> "FluxCopy FLX1 activo · Puerto $port"
+            state.isStarting -> "Iniciando FluxCopy..."
+            else -> "FluxCopy"
+        }
         val summary = formatNotificationSummary(state)
         return NotificationCompat.Builder(this, getString(R.string.notification_channel_id))
             .setSmallIcon(R.drawable.ic_fluxcopy_mark)
-            .setContentTitle("FluxCopy FLX1 activo · Puerto $port")
+            .setContentTitle(title)
             .setContentText(summary)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -223,6 +254,9 @@ class FluxCopyTransferService : Service() {
     }
 
     private fun formatNotificationSummary(state: ServerTelemetryState): String {
+        if (!state.isRunning) {
+            return "Preparando servidor binario FLX1..."
+        }
         val workers = state.activeWorkers.size
         val rate = state.combinedBytesPerSec
         return if (workers > 0 || rate > 0L) {

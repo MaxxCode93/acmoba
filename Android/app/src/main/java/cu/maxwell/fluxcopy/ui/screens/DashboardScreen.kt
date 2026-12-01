@@ -215,6 +215,7 @@ fun DashboardScreen(
 
                 Button(
                     onClick = onToggleServer,
+                    enabled = !telemetry.isStarting,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (telemetry.isRunning) FluxCopyColors.RedError else FluxCopyColors.CyanPrimary,
                         contentColor = if (telemetry.isRunning) Color.White else Color(0xFF001F26)
@@ -227,7 +228,11 @@ fun DashboardScreen(
                     Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (telemetry.isRunning) "Detener FluxCopy" else "Iniciar FluxCopy",
+                        text = when {
+                            telemetry.isStarting -> "Iniciando FluxCopy..."
+                            telemetry.isRunning -> "Detener FluxCopy"
+                            else -> "Iniciar FluxCopy"
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
@@ -314,7 +319,8 @@ fun DashboardScreen(
                     }
                 }
 
-                val adbCmd = "adb forward tcp:${settings.port} tcp:${settings.port}"
+                val activePort = if (telemetry.isRunning) telemetry.port else settings.port
+                val adbCmd = "adb forward tcp:$activePort tcp:$activePort"
                 Surface(
                     color = FluxCopyColors.Background,
                     shape = RoundedCornerShape(10.dp),
@@ -380,7 +386,7 @@ fun DashboardScreen(
                             )
                         }
                         Text(
-                            text = "${ep.address}:${settings.port}",
+                            text = "${ep.address}:$activePort",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             color = FluxCopyColors.TextSecondary
